@@ -12,11 +12,23 @@ use crate::atlassian::custom_fields::{
 };
 use crate::atlassian::document::{CustomFieldSection, JfmDocument};
 use crate::atlassian::jira_api::JiraApi;
+use crate::atlassian::media_embed::{has_embeddable_images, JiraAttachmentStore};
 use crate::cli::atlassian::format::ContentFormat;
 use crate::cli::atlassian::helpers::{
-    create_client, prepare_write, print_jira_dry_run_with_custom_fields, read_input, run_write,
-    run_write_jira_with_resolved_fields,
+    create_client, embed_input_images, prepare_write, print_jira_dry_run_with_custom_fields,
+    read_input, run_write, run_write_jira_with_resolved_fields,
 };
+
+/// Builds the client from the one-shot factory `slot` holds.
+fn take_client<F>(slot: &mut Option<F>) -> Result<AtlassianClient>
+where
+    F: FnOnce() -> Result<AtlassianClient>,
+{
+    let make_client = slot
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("The Atlassian client was already created"))?;
+    make_client()
+}
 
 /// The resolved write body: `(adf, title, custom-field scalars, custom-field
 /// sections, JFM source)`. The last element is the JFM markdown body the ADF
@@ -79,6 +91,14 @@ pub struct WriteCommand {
     /// Shows what would change without writing.
     #[arg(long)]
     pub dry_run: bool,
+
+    /// Uploads images referenced by a local path in the JFM body (e.g.
+    /// `![shot](img/shot.png)`, relative to the input file) as attachments
+    /// and embeds them. Without it local image paths are sent unchanged;
+    /// `![alt](attachment:<id or filename>)` is embedded either way. With
+    /// `--dry-run` nothing is uploaded.
+    #[arg(long)]
+    pub upload_images: bool,
 }
 
 impl WriteCommand {
@@ -99,6 +119,11 @@ impl WriteCommand {
     where
         F: FnOnce() -> Result<AtlassianClient>,
     {
+        // The client is created at most once: early when the body embeds
+        // images, otherwise only after the dry-run branch.
+        let mut make_client = Some(make_client);
+        let mut early_client: Option<AtlassianClient> = None;
+
         let overrides = self
             .set_fields
             .iter()
@@ -153,6 +178,22 @@ impl WriteCommand {
                 let input = read_input(self.file.as_deref())?;
                 let doc = JfmDocument::parse(&input)?;
                 let (body_md, sections) = doc.split_custom_sections();
+                let body_md = if has_embeddable_images(&body_md, self.upload_images) {
+                    let client = take_client(&mut make_client)?;
+                    let store = JiraAttachmentStore::new(&client, &self.key);
+                    let embedded = embed_input_images(
+                        &store,
+                        body_md,
+                        self.file.as_deref(),
+                        self.upload_images,
+                        self.dry_run,
+                    )
+                    .await?;
+                    early_client = Some(client);
+                    embedded
+                } else {
+                    body_md
+                };
                 let frontmatter_scalars = doc
                     .frontmatter
                     .jira_custom_fields()
@@ -183,7 +224,10 @@ impl WriteCommand {
             );
         }
 
-        let client = make_client()?;
+        let client = match early_client {
+            Some(client) => client,
+            None => take_client(&mut make_client)?,
+        };
 
         // Fast path: simple description+title update with no other field changes.
         if !user_fields_present && scalars.is_empty() && sections.is_empty() {
@@ -252,6 +296,7 @@ mod tests {
             set_fields: vec![],
             force: true,
             dry_run: false,
+            upload_images: false,
         }
     }
 

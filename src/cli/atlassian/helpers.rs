@@ -13,6 +13,7 @@ use crate::atlassian::client::AtlassianClient;
 use crate::atlassian::convert::markdown_to_adf;
 use crate::atlassian::document::{content_item_to_document, issue_to_jfm_document, JfmDocument};
 use crate::atlassian::jira_types::FieldSelection;
+use crate::atlassian::media_embed::{embed_body, AttachmentStore};
 
 use super::format::ContentFormat;
 
@@ -118,16 +119,23 @@ pub fn prepare_write(
     format: &ContentFormat,
 ) -> Result<(AdfDocument, String, Option<String>)> {
     let input = read_input(file)?;
+    prepare_write_text(&input, format)
+}
 
+/// Converts already-read write input to ADF; see [`prepare_write`].
+pub fn prepare_write_text(
+    input: &str,
+    format: &ContentFormat,
+) -> Result<(AdfDocument, String, Option<String>)> {
     match format {
         ContentFormat::Jfm => {
-            let doc = JfmDocument::parse(&input)?;
+            let doc = JfmDocument::parse(input)?;
             let adf = markdown_to_adf(&doc.body)?;
             let title = doc.frontmatter.title().to_string();
             Ok((adf, title, Some(doc.body)))
         }
         ContentFormat::Adf => {
-            let adf = AdfDocument::from_json_str(&input)?;
+            let adf = AdfDocument::from_json_str(input)?;
             Ok((adf, String::new(), None))
         }
     }
@@ -471,6 +479,28 @@ pub fn read_input(file: Option<&str>) -> Result<String> {
             fs::read_to_string(path).with_context(|| format!("Failed to read file: {path}"))
         }
     }
+}
+
+/// Rewrites `attachment:` references (and, with `upload_images`, local image
+/// paths) in a JFM body read from `file` into embedded media nodes, using the
+/// attachments of `store` (a JIRA issue or Confluence page).
+///
+/// Returns `input` unchanged, without calling the API, when it references no
+/// such image. Uploads and warnings are reported on stderr. Relative image
+/// paths resolve against the directory of `file`; stdin accepts only
+/// absolute paths.
+pub async fn embed_input_images(
+    store: &dyn AttachmentStore,
+    input: String,
+    file: Option<&str>,
+    upload_images: bool,
+    dry_run: bool,
+) -> Result<String> {
+    let (body, notes) = embed_body(store, input, file, upload_images, dry_run).await?;
+    for note in &notes {
+        eprintln!("{note}");
+    }
+    Ok(body)
 }
 
 /// Opens a file in the user's editor.

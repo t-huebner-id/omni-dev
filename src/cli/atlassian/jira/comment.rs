@@ -9,8 +9,9 @@ use crate::atlassian::client::AtlassianClient;
 use crate::atlassian::convert::adf_to_markdown;
 use crate::atlassian::document::JfmDocument;
 use crate::atlassian::jira_types::{JiraComment, JiraVisibility, JiraVisibilityType};
+use crate::atlassian::media_embed::JiraAttachmentStore;
 use crate::cli::atlassian::format::{output_as, ContentFormat, OutputFormat};
-use crate::cli::atlassian::helpers::{create_client, read_input};
+use crate::cli::atlassian::helpers::{create_client, embed_input_images, read_input};
 use crate::cli::confirm::{guard_destructive_with_io, GuardOptions, GuardOutcome};
 
 /// Manages comments on a JIRA issue.
@@ -84,14 +85,31 @@ pub struct AddCommand {
     /// Input format.
     #[arg(long, value_enum, default_value_t = ContentFormat::Jfm)]
     pub format: ContentFormat,
+
+    /// Uploads images referenced by a local path in the JFM body (e.g.
+    /// `![shot](img/shot.png)`, relative to the input file) as attachments
+    /// and embeds them. Without it local image paths are sent unchanged;
+    /// `![alt](attachment:<id or filename>)` is embedded either way.
+    #[arg(long)]
+    pub upload_images: bool,
 }
 
 impl AddCommand {
-    /// Reads input, converts to ADF, and posts the comment.
+    /// Reads input, embeds referenced images, converts to ADF, and posts the
+    /// comment.
     pub async fn execute(self) -> Result<()> {
-        let adf = parse_comment_input(self.file.as_deref(), self.format)?;
-
+        let input = read_input(self.file.as_deref())?;
         let (client, _instance_url) = create_client()?;
+        let input = embed_comment_images(
+            &client,
+            &self.key,
+            input,
+            self.file.as_deref(),
+            &self.format,
+            self.upload_images,
+        )
+        .await?;
+        let adf = parse_comment_text(&input, self.format)?;
         run_add_comment(&client, &self.key, &adf).await
     }
 }
@@ -119,6 +137,13 @@ pub struct EditCommand {
     /// Visibility group or role name. Pair with `--visibility-type`.
     #[arg(long, requires = "visibility_type")]
     pub visibility_value: Option<String>,
+
+    /// Uploads images referenced by a local path in the JFM body (e.g.
+    /// `![shot](img/shot.png)`, relative to the input file) as attachments
+    /// and embeds them. Without it local image paths are sent unchanged;
+    /// `![alt](attachment:<id or filename>)` is embedded either way.
+    #[arg(long)]
+    pub upload_images: bool,
 }
 
 /// Visibility restriction kind for the CLI.
@@ -140,9 +165,21 @@ impl From<CliVisibilityType> for JiraVisibilityType {
 }
 
 impl EditCommand {
-    /// Reads input, converts to ADF, and updates the comment.
+    /// Reads input, embeds referenced images, converts to ADF, and updates
+    /// the comment.
     pub async fn execute(self) -> Result<()> {
-        let adf = parse_comment_input(self.file.as_deref(), self.format)?;
+        let input = read_input(self.file.as_deref())?;
+        let (client, _instance_url) = create_client()?;
+        let input = embed_comment_images(
+            &client,
+            &self.key,
+            input,
+            self.file.as_deref(),
+            &self.format,
+            self.upload_images,
+        )
+        .await?;
+        let adf = parse_comment_text(&input, self.format)?;
         let visibility = match (self.visibility_type, self.visibility_value) {
             (Some(ty), Some(value)) => Some(JiraVisibility {
                 ty: ty.into(),
@@ -151,7 +188,6 @@ impl EditCommand {
             _ => None,
         };
 
-        let (client, _instance_url) = create_client()?;
         run_edit_comment(
             &client,
             &self.key,
@@ -231,24 +267,40 @@ impl DeleteCommand {
     }
 }
 
-/// Parses the input file into a validated ADF document.
-fn parse_comment_input(file: Option<&str>, format: ContentFormat) -> Result<ValidatedAdfDocument> {
-    let input = read_input(file)?;
+/// Embeds the images a JFM comment body references; ADF input passes through.
+async fn embed_comment_images(
+    client: &AtlassianClient,
+    key: &str,
+    input: String,
+    file: Option<&str>,
+    format: &ContentFormat,
+    upload_images: bool,
+) -> Result<String> {
+    match format {
+        ContentFormat::Jfm => {
+            let store = JiraAttachmentStore::new(client, key);
+            embed_input_images(&store, input, file, upload_images, false).await
+        }
+        ContentFormat::Adf => Ok(input),
+    }
+}
 
+/// Parses comment input text into a validated ADF document.
+fn parse_comment_text(input: &str, format: ContentFormat) -> Result<ValidatedAdfDocument> {
     let validated: ValidatedAdfDocument = match format {
         ContentFormat::Jfm => {
             // Try parsing as JFM document (with frontmatter) first,
             // fall back to raw markdown
             if input.starts_with("---\n") {
-                let doc = JfmDocument::parse(&input)?;
+                let doc = JfmDocument::parse(input)?;
                 markdown_to_validated_adf(&doc.body)?
             } else {
-                markdown_to_validated_adf(&input)?
+                markdown_to_validated_adf(input)?
             }
         }
         ContentFormat::Adf => {
             let adf: AdfDocument =
-                serde_json::from_str(&input).context("Failed to parse ADF JSON input")?;
+                serde_json::from_str(input).context("Failed to parse ADF JSON input")?;
             ValidatedAdfDocument::try_new(adf)?
         }
     };
@@ -465,7 +517,7 @@ mod tests {
         assert_eq!(format_timestamp(""), "");
     }
 
-    // ── parse_comment_input ────────────────────────────────────────
+    // ── parse_comment_text ────────────────────────────────────────
 
     #[test]
     fn parse_input_raw_markdown() {
@@ -473,8 +525,11 @@ mod tests {
         let file_path = temp_dir.path().join("comment.md");
         fs::write(&file_path, "Hello **world**\n").unwrap();
 
-        let adf =
-            parse_comment_input(Some(file_path.to_str().unwrap()), ContentFormat::Jfm).unwrap();
+        let adf = parse_comment_text(
+            &read_input(Some(file_path.to_str().unwrap())).unwrap(),
+            ContentFormat::Jfm,
+        )
+        .unwrap();
         assert!(!adf.content.is_empty());
     }
 
@@ -486,8 +541,11 @@ mod tests {
             "---\ntype: jira\ninstance: https://org.atlassian.net\nkey: PROJ-1\nsummary: Test\n---\n\nComment body\n";
         fs::write(&file_path, content).unwrap();
 
-        let adf =
-            parse_comment_input(Some(file_path.to_str().unwrap()), ContentFormat::Jfm).unwrap();
+        let adf = parse_comment_text(
+            &read_input(Some(file_path.to_str().unwrap())).unwrap(),
+            ContentFormat::Jfm,
+        )
+        .unwrap();
         assert!(!adf.content.is_empty());
     }
 
@@ -498,8 +556,11 @@ mod tests {
         let adf_json = r#"{"version":1,"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Hello"}]}]}"#;
         fs::write(&file_path, adf_json).unwrap();
 
-        let adf =
-            parse_comment_input(Some(file_path.to_str().unwrap()), ContentFormat::Adf).unwrap();
+        let adf = parse_comment_text(
+            &read_input(Some(file_path.to_str().unwrap())).unwrap(),
+            ContentFormat::Adf,
+        )
+        .unwrap();
         assert_eq!(adf.content.len(), 1);
     }
 
@@ -509,9 +570,11 @@ mod tests {
         let file_path = temp_dir.path().join("bad.json");
         fs::write(&file_path, "not json").unwrap();
 
-        assert!(
-            parse_comment_input(Some(file_path.to_str().unwrap()), ContentFormat::Adf).is_err()
-        );
+        assert!(parse_comment_text(
+            &read_input(Some(file_path.to_str().unwrap())).unwrap(),
+            ContentFormat::Adf
+        )
+        .is_err());
     }
 
     #[test]
@@ -525,8 +588,11 @@ mod tests {
             ":::panel{type=info}\n:::expand{title=\"x\"}\nbody\n:::\n:::",
         )
         .unwrap();
-        let err =
-            parse_comment_input(Some(file_path.to_str().unwrap()), ContentFormat::Jfm).unwrap_err();
+        let err = parse_comment_text(
+            &read_input(Some(file_path.to_str().unwrap())).unwrap(),
+            ContentFormat::Jfm,
+        )
+        .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("invalid ADF nesting"));
         assert!(msg.contains("`expand` cannot be a child of `panel`"));
@@ -553,6 +619,7 @@ mod tests {
                 key: "PROJ-1".to_string(),
                 file: None,
                 format: ContentFormat::Jfm,
+                upload_images: false,
             }),
         };
         assert!(matches!(cmd.command, CommentSubcommands::Add(_)));
@@ -568,6 +635,7 @@ mod tests {
                 format: ContentFormat::Jfm,
                 visibility_type: None,
                 visibility_value: None,
+                upload_images: false,
             }),
         };
         assert!(matches!(cmd.command, CommentSubcommands::Edit(_)));

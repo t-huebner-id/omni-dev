@@ -152,6 +152,7 @@ mod tests {
                 set_fields: vec![],
                 force: false,
                 dry_run: false,
+                upload_images: false,
             }),
             instance: crate::cli::atlassian::InstanceArg::default(),
         };

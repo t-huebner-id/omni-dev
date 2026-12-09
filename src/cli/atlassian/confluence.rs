@@ -159,6 +159,7 @@ mod tests {
     fn confluence_subcommands_write_variant() {
         let cmd = ConfluenceCommand {
             command: ConfluenceSubcommands::Write(write::WriteCommand {
+                upload_images: false,
                 id: "12345".to_string(),
                 file: None,
                 format: ContentFormat::Adf,

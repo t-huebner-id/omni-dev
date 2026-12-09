@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand};
 
 use crate::atlassian::client::AtlassianClient;
 use crate::atlassian::jira_types::JiraAttachment;
+use crate::atlassian::media_embed::{describe_uploaded, EmbeddableAttachment};
 use crate::cli::atlassian::helpers::create_client;
 use crate::cli::confirm::{guard_destructive_with_io, GuardOptions, GuardOutcome};
 use crate::utils::path::attachment_filename;
@@ -33,7 +34,7 @@ pub struct AttachmentCommand {
 /// Attachment subcommands.
 #[derive(Subcommand)]
 pub enum AttachmentSubcommands {
-    /// Uploads one or more files as attachments to an issue (mirrors the `jira_attachment_upload` MCP tool).
+    /// Uploads one or more files as attachments to an issue and prints the JFM snippet that embeds each (mirrors the `jira_attachment_upload` MCP tool).
     Upload(UploadCommand),
     /// Downloads all attachments (or filtered by pattern) (mirrors the `jira_attachment_download` MCP tool).
     Download(DownloadCommand),
@@ -74,19 +75,38 @@ impl UploadCommand {
     }
 }
 
-/// Uploads the given files to an issue and prints the created attachments.
+/// Uploads the given files to an issue and prints the created attachments,
+/// each followed by the JFM snippet that embeds it.
+///
+/// A media ID that cannot be resolved only warns on stderr: the upload itself
+/// succeeded.
 async fn run_upload(client: &AtlassianClient, key: &str, files: &[PathBuf]) -> Result<()> {
     let attachments = client.upload_attachments(key, files).await?;
-    println!("Uploaded {} file(s) to {key}:", attachments.len());
-    for attachment in &attachments {
-        println!(
-            "  {} (id={}, {})",
+    let (described, warnings) = describe_uploaded(client, attachments).await;
+    print!("{}", format_upload_report(key, &described));
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
+}
+
+/// Renders the upload report: one line per attachment, plus its `jfm:` line
+/// when the media ID was resolved.
+fn format_upload_report(key: &str, described: &[EmbeddableAttachment<JiraAttachment>]) -> String {
+    let mut out = format!("Uploaded {} file(s) to {key}:\n", described.len());
+    for entry in described {
+        let attachment = &entry.attachment;
+        out.push_str(&format!(
+            "  {} (id={}, {})\n",
             attachment.filename,
             attachment.id,
             format_size(attachment.size)
-        );
+        ));
+        if let Some(jfm) = &entry.jfm {
+            out.push_str(&format!("    jfm: {jfm}\n"));
+        }
     }
-    Ok(())
+    out
 }
 
 /// Deletes an attachment by ID.
@@ -845,5 +865,36 @@ mod tests {
             }),
         };
         cmd.execute().await.unwrap();
+    }
+
+    #[test]
+    fn format_upload_report_prints_jfm_when_resolved() {
+        let attachment = JiraAttachment {
+            id: "246725".to_string(),
+            filename: "shot.png".to_string(),
+            mime_type: "image/png".to_string(),
+            size: 2048,
+            content_url: "https://x/246725".to_string(),
+        };
+        let resolved = EmbeddableAttachment {
+            attachment: attachment.clone(),
+            media_id: Some("abc".to_string()),
+            collection: Some(String::new()),
+            jfm: Some("![shot.png](){type=file id=abc collection=\"\"}".to_string()),
+        };
+        let unresolved = EmbeddableAttachment {
+            attachment,
+            media_id: None,
+            collection: None,
+            jfm: None,
+        };
+        let report = format_upload_report("PROJ-1", &[resolved, unresolved]);
+        assert_eq!(
+            report,
+            "Uploaded 2 file(s) to PROJ-1:\n  \
+             shot.png (id=246725, 2.0 KB)\n    \
+             jfm: ![shot.png](){type=file id=abc collection=\"\"}\n  \
+             shot.png (id=246725, 2.0 KB)\n"
+        );
     }
 }

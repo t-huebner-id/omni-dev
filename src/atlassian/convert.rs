@@ -13,6 +13,7 @@ use crate::atlassian::directive::{
     is_container_close, try_parse_container_open, try_parse_inline_directive,
     try_parse_leaf_directive,
 };
+use crate::atlassian::media_embed::format_collection;
 
 // ── Markdown → ADF ──────────────────────────────────────────────────
 
@@ -4712,7 +4713,7 @@ fn render_media(
                 parts.push(format_kv("id", id));
             }
             if let Some(collection) = attrs.get("collection").and_then(serde_json::Value::as_str) {
-                parts.push(format_kv("collection", collection));
+                parts.push(format_collection(collection));
             }
             if let Some(occurrence_key) = attrs
                 .get("occurrenceKey")
@@ -5037,7 +5038,7 @@ fn render_non_text_inline_body(
                 if let Some(collection) =
                     attrs.get("collection").and_then(serde_json::Value::as_str)
                 {
-                    attr_parts.push(format_kv("collection", collection));
+                    attr_parts.push(format_collection(collection));
                 }
                 if let Some(url) = attrs.get("url").and_then(serde_json::Value::as_str) {
                     attr_parts.push(format_kv("url", url));

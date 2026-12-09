@@ -44,6 +44,7 @@ use crate::atlassian::jira_types::{
     JiraUserSearchResults, JiraVisibility, JiraWatcherList, JiraWorklog, JiraWorklogList,
     JiraWorklogResponse, TEXTAREA_CUSTOM_TYPE,
 };
+use crate::atlassian::media_embed::{parse_media_location, MediaRef};
 use crate::request_log;
 use crate::utils::http::{connect_timeout, read_timeout, retry_429};
 
@@ -142,6 +143,10 @@ fn jira_write_error(status: u16, body: String) -> anyhow::Error {
 /// three times on HTTP 429, honoring any `Retry-After` header.
 pub struct AtlassianClient {
     client: Client,
+    /// Same timeouts as `client`, but never follows redirects: used where only
+    /// a redirect's `Location` header is wanted (see
+    /// [`AtlassianClient::get_attachment_media_ref`]).
+    no_redirect_client: Client,
     instance_url: String,
     auth_header: HeaderValue,
     auth_mode: AuthMode,
@@ -6583,6 +6588,12 @@ impl AtlassianClient {
             .read_timeout(read_timeout())
             .build()
             .context("Failed to build HTTP client")?;
+        let no_redirect_client = Client::builder()
+            .connect_timeout(connect_timeout())
+            .read_timeout(read_timeout())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .context("Failed to build HTTP client")?;
         let header = match auth {
             AtlassianAuth::Basic { email, api_token } => {
                 let encoded = base64::engine::general_purpose::STANDARD
@@ -6596,6 +6607,7 @@ impl AtlassianClient {
         auth_header.set_sensitive(true);
         Ok(Self {
             client,
+            no_redirect_client,
             instance_url,
             auth_header,
             auth_mode: auth.mode(),
@@ -9175,6 +9187,58 @@ impl AtlassianClient {
         let response = self.delete(&url).await?;
         Self::ensure_success(response).await?;
         Ok(())
+    }
+
+    /// Resolves the Atlassian Media Services reference behind a JIRA attachment.
+    ///
+    /// `GET /rest/api/3/attachment/content/{id}` answers with a redirect to
+    /// `https://api.media.atlassian.com/file/<media-id>/binary?…`. The redirect
+    /// is not followed: only its `Location` header is read, so the file is not
+    /// downloaded and the credentials stay on the instance. The `Location`
+    /// URL carries a short-lived token and is never logged or echoed in errors.
+    ///
+    /// Fails on Server/Data Center, which serves the file directly (no media ID).
+    pub async fn get_attachment_media_ref(&self, attachment_id: &str) -> Result<MediaRef> {
+        let url = format!(
+            "{}/rest/api/3/attachment/content/{}",
+            self.instance_url, attachment_id
+        );
+        let response = retry_429(
+            || {
+                self.no_redirect_client
+                    .get(&url)
+                    .header("Authorization", &self.auth_header)
+                    .header("Accept", "*/*")
+            },
+            |started, result| self.log_request("GET", &url, started, result),
+        )
+        .await
+        .context("Failed to send GET request to Atlassian API")?;
+
+        let status = response.status();
+        if status.is_success() {
+            anyhow::bail!(
+                "Attachment {attachment_id} was served directly instead of redirecting to \
+                 Atlassian Media Services, so it has no media ID (only Jira Cloud embeds \
+                 attachments by media ID)"
+            );
+        }
+        if !status.is_redirection() {
+            Self::ensure_success(response).await?;
+            anyhow::bail!("Unexpected HTTP status {status} for attachment {attachment_id}");
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Redirect for attachment {attachment_id} has no Location header")
+            })?
+            .to_str()
+            .map_err(|_| {
+                anyhow::anyhow!("Redirect for attachment {attachment_id} has a non-ASCII Location")
+            })?;
+        parse_media_location(location)
+            .with_context(|| format!("Failed to read the media ID of attachment {attachment_id}"))
     }
 
     /// Gets the changelog for a JIRA issue with auto-pagination.

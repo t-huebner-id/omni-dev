@@ -343,6 +343,28 @@ inline form stays fine for short bodies. Binary attachment uploads
 (`confluence_attachment_upload`) already read from disk via `file_path` — there
 is no inline-bytes path to fall back from.
 
+### Images in JIRA and Confluence bodies
+
+An embedded image needs the file's Media Services ID, not the attachment ID.
+The write tools resolve it for you:
+
+- **Existing attachment:** write `![Step 1](attachment:shot.png)` (or the
+  attachment ID, e.g. `attachment:246725`) in the body of `jira_comment`
+  (`action: add`), `jira_comment_edit`, `jira_write`, `confluence_write`,
+  `confluence_comment_add`, `confluence_comment_add_inline`, or
+  `confluence_comment_edit` (with `page_id`). An unknown attachment fails the
+  call and nothing is posted.
+- **Local file, one call:** write `![Step 1](img/shot.png)` in a body file,
+  pass it as `body_path` / `content_path`, and set `upload_images: true`. The
+  image is uploaded to the issue or page (or an existing attachment with the
+  same name and size is reused) and embedded.
+- **Upload first:** `jira_attachment_upload` and
+  `confluence_attachment_upload` return a `jfm` snippet per file to paste
+  into any body.
+
+Rules and edge cases are in the JFM spec (`omni-dev://specs/jfm`, section
+"Embedding attachments (JIRA and Confluence)").
+
 ### Bulk create + link (`jira_bulk_create`)
 
 `jira_bulk_create` collapses an epic-decomposition workflow — create N child

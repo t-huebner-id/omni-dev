@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 
 use crate::atlassian::confluence_api::ConfluenceApi;
 use crate::atlassian::confluence_types::{ConfluenceAttachment, ConfluenceAttachmentPage};
+use crate::atlassian::media_embed::describe_confluence_upload;
 use crate::cli::atlassian::format::{output_as, OutputFormat};
 use crate::cli::atlassian::helpers::create_client;
 use crate::cli::confirm::{guard_destructive_with_io, GuardOptions, GuardOutcome};
@@ -24,7 +25,7 @@ pub struct AttachmentCommand {
 /// Attachment subcommands.
 #[derive(Subcommand)]
 pub enum AttachmentSubcommands {
-    /// Uploads a file as an attachment to a Confluence page (mirrors the `confluence_attachment_upload` MCP tool).
+    /// Uploads a file as an attachment to a Confluence page and prints the JFM snippet that embeds it (mirrors the `confluence_attachment_upload` MCP tool).
     Upload(UploadCommand),
     /// Uploads a new binary version of an existing attachment (mirrors the `confluence_attachment_update` MCP tool).
     Update(UpdateCommand),
@@ -140,7 +141,11 @@ impl UploadCommand {
     }
 }
 
-/// Uploads a file to a page and prints the resulting attachment.
+/// Uploads a file to a page and prints the resulting attachment, followed by
+/// the JFM snippet that embeds it.
+///
+/// A media ID that cannot be resolved only warns on stderr: the upload itself
+/// succeeded.
 async fn run_upload(
     api: &ConfluenceApi,
     page_id: &str,
@@ -153,6 +158,13 @@ async fn run_upload(
         .upload_attachment(page_id, file, filename, comment, minor_edit)
         .await?;
     print_upload_confirmation(&attachment, page_id);
+    let (described, warnings) = describe_confluence_upload(api, page_id, attachment).await;
+    if let Some(jfm) = &described.jfm {
+        println!("  jfm: {jfm}");
+    }
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
     Ok(())
 }
 

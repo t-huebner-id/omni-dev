@@ -648,7 +648,7 @@ Manages attachments on Confluence pages
 Usage: attachment <COMMAND>
 
 Commands:
-  upload    Uploads a file as an attachment to a Confluence page (mirrors the `confluence_attachment_upload` MCP tool)
+  upload    Uploads a file as an attachment to a Confluence page and prints the JFM snippet that embeds it (mirrors the `confluence_attachment_upload` MCP tool)
   update    Uploads a new binary version of an existing attachment (mirrors the `confluence_attachment_update` MCP tool)
   list      Lists attachments on a Confluence page (mirrors the `confluence_attachment_list` MCP tool)
   download  Downloads an attachment binary by ID (mirrors the `confluence_attachment_download` MCP tool)
@@ -733,9 +733,9 @@ Options:
 
 ================================================================================
 
-omni-dev atlassian confluence attachment upload - Uploads a file as an attachment to a Confluence page (mirrors the `confluence_attachment_upload` MCP tool)
+omni-dev atlassian confluence attachment upload - Uploads a file as an attachment to a Confluence page and prints the JFM snippet that embeds it (mirrors the `confluence_attachment_upload` MCP tool)
 
-Uploads a file as an attachment to a Confluence page (mirrors the `confluence_attachment_upload` MCP tool)
+Uploads a file as an attachment to a Confluence page and prints the JFM snippet that embeds it (mirrors the `confluence_attachment_upload` MCP tool)
 
 Usage: upload [OPTIONS] <PAGE_ID> <FILE>
 
@@ -808,6 +808,7 @@ Arguments:
 
 Options:
       --format <FORMAT>  Input format [default: jfm] [possible values: jfm, adf]
+      --upload-images    Uploads images referenced by a local path in the JFM body (e.g. `![shot](img/shot.png)`, relative to the input file) as attachments of the page and embeds them. Without it local image paths are sent unchanged; `![alt](attachment:<id or filename>)` is embedded either way
   -h, --help             Print help (see more with '--help')
 
 
@@ -827,6 +828,7 @@ Options:
       --format <FORMAT>            Input format [default: jfm] [possible values: jfm, adf]
       --anchor-text <ANCHOR_TEXT>  Exact text on the page that the comment should anchor to
       --match-index <MATCH_INDEX>  1-based occurrence to anchor to when `--anchor-text` appears more than once on the page. Required for ambiguous anchors; rejected if out of range
+      --upload-images              Uploads images referenced by a local path in the JFM body (e.g. `![shot](img/shot.png)`, relative to the input file) as attachments of the page and embeds them. Without it local image paths are sent unchanged; `![alt](attachment:<id or filename>)` is embedded either way
   -h, --help                       Print help (see more with '--help')
 
 
@@ -877,9 +879,11 @@ Arguments:
   [FILE]        Input file (reads from stdin if omitted or "-")
 
 Options:
-      --kind <KIND>      Whether the target is a footer or inline comment (the v2 API uses separate endpoints) [possible values: footer, inline]
-      --format <FORMAT>  Input format [default: jfm] [possible values: jfm, adf]
-  -h, --help             Print help (see more with '--help')
+      --kind <KIND>        Whether the target is a footer or inline comment (the v2 API uses separate endpoints) [possible values: footer, inline]
+      --format <FORMAT>    Input format [default: jfm] [possible values: jfm, adf]
+      --page-id <PAGE_ID>  ID of the page the comment is on. Needed only to embed images (`attachment:` references or `--upload-images`), which resolve against the page's attachments
+      --upload-images      Uploads images referenced by a local path in the JFM body (e.g. `![shot](img/shot.png)`, relative to the input file) as attachments of the page and embeds them. Without it local image paths are sent unchanged; `![alt](attachment:<id or filename>)` is embedded either way
+  -h, --help               Print help (see more with '--help')
 
 
 ================================================================================
@@ -1516,7 +1520,8 @@ Arguments:
 Options:
       --format <FORMAT>  Input format [default: jfm] [possible values: jfm, adf]
       --force            Skips the confirmation prompt
-      --dry-run          Shows what would change without writing
+      --dry-run          Shows what would change without writing. With `--upload-images` nothing is uploaded
+      --upload-images    Uploads images referenced by a local path in the JFM body (e.g. `![shot](img/shot.png)`, relative to the input file) as attachments of the page and embeds them. Without it local image paths are sent unchanged; `![alt](attachment:<id or filename>)` is embedded either way
   -h, --help             Print help (see more with '--help')
 
 
@@ -1617,7 +1622,7 @@ Downloads JIRA issue attachments
 Usage: attachment <COMMAND>
 
 Commands:
-  upload    Uploads one or more files as attachments to an issue (mirrors the `jira_attachment_upload` MCP tool)
+  upload    Uploads one or more files as attachments to an issue and prints the JFM snippet that embeds each (mirrors the `jira_attachment_upload` MCP tool)
   download  Downloads all attachments (or filtered by pattern) (mirrors the `jira_attachment_download` MCP tool)
   images    Downloads only image attachments (mirrors the `jira_attachment_images` MCP tool)
   delete    Deletes an attachment by ID (mirrors the `jira_attachment_delete` MCP tool)
@@ -1679,9 +1684,9 @@ Options:
 
 ================================================================================
 
-omni-dev atlassian jira attachment upload - Uploads one or more files as attachments to an issue (mirrors the `jira_attachment_upload` MCP tool)
+omni-dev atlassian jira attachment upload - Uploads one or more files as attachments to an issue and prints the JFM snippet that embeds each (mirrors the `jira_attachment_upload` MCP tool)
 
-Uploads one or more files as attachments to an issue (mirrors the `jira_attachment_upload` MCP tool)
+Uploads one or more files as attachments to an issue and prints the JFM snippet that embeds each (mirrors the `jira_attachment_upload` MCP tool)
 
 Usage: upload <KEY> <FILES>...
 
@@ -1792,6 +1797,7 @@ Arguments:
 
 Options:
       --format <FORMAT>  Input format [default: jfm] [possible values: jfm, adf]
+      --upload-images    Uploads images referenced by a local path in the JFM body (e.g. `![shot](img/shot.png)`, relative to the input file) as attachments and embeds them. Without it local image paths are sent unchanged; `![alt](attachment:<id or filename>)` is embedded either way
   -h, --help             Print help (see more with '--help')
 
 
@@ -1833,6 +1839,8 @@ Options:
           Visibility restriction kind. Pair with `--visibility-value` [possible values: group, role]
       --visibility-value <VISIBILITY_VALUE>
           Visibility group or role name. Pair with `--visibility-type`
+      --upload-images
+          Uploads images referenced by a local path in the JFM body (e.g. `![shot](img/shot.png)`, relative to the input file) as attachments and embeds them. Without it local image paths are sent unchanged; `![alt](attachment:<id or filename>)` is embedded either way
   -h, --help
           Print help (see more with '--help')
 
@@ -2896,6 +2904,7 @@ Options:
       --set-field <NAME=VALUE>  Set a custom field inline: `--set-field "NAME=VALUE"`. Can be used multiple times. Values are parsed as YAML scalars (numbers, bools) when possible, falling back to strings. Array fields (labels, components, versions) accept comma-separated values (`Labels=a,b,c`) or a YAML list (`Labels=[a, b]`). Overrides values from the frontmatter `custom_fields:` map for the same name
       --force                   Skips the confirmation prompt
       --dry-run                 Shows what would change without writing
+      --upload-images           Uploads images referenced by a local path in the JFM body (e.g. `![shot](img/shot.png)`, relative to the input file) as attachments and embeds them. Without it local image paths are sent unchanged; `![alt](attachment:<id or filename>)` is embedded either way. With `--dry-run` nothing is uploaded
   -h, --help                    Print help (see more with '--help')
 
 

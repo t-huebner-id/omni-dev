@@ -27,6 +27,7 @@ use super::error::tool_error;
 use super::server::OmniDevServer;
 use crate::atlassian::client::AtlassianClient;
 use crate::atlassian::jira_types::{AgileBoard, JiraAttachment, JiraProject};
+use crate::atlassian::media_embed::{describe_uploaded, EmbeddableAttachment};
 use crate::cli::atlassian::helpers::create_client;
 use crate::utils::path::attachment_filename;
 
@@ -121,8 +122,12 @@ pub struct AttachmentDeleteParams {
 struct UploadResult {
     /// Issue the files were attached to.
     key: String,
-    /// Metadata for each created attachment.
-    uploaded: Vec<JiraAttachment>,
+    /// Metadata for each created attachment, plus its `media_id`,
+    /// `collection`, and a ready-made `jfm` image snippet.
+    uploaded: Vec<EmbeddableAttachment<JiraAttachment>>,
+    /// Media-ID lookups that failed (the uploads themselves succeeded).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
 }
 
 /// Downloads matching attachments to disk and returns YAML metadata
@@ -215,10 +220,12 @@ pub(crate) async fn attachment_upload_yaml(
     file_paths: &[String],
 ) -> Result<String> {
     let files: Vec<PathBuf> = file_paths.iter().map(PathBuf::from).collect();
-    let uploaded = client.upload_attachments(key, &files).await?;
+    let created = client.upload_attachments(key, &files).await?;
+    let (uploaded, warnings) = describe_uploaded(client, created).await;
     let result = UploadResult {
         key: key.to_string(),
         uploaded,
+        warnings,
     };
     serde_norway::to_string(&result).context("Failed to serialize upload result as YAML")
 }
@@ -1441,11 +1448,19 @@ impl OmniDevServer {
 
     /// Tool: upload one or more local files as attachments to an issue.
     #[tool(
-        description = "Upload one or more local files as attachments to a JIRA issue. Provide \
-                       `file_paths` as absolute paths on the MCP server's filesystem; each is \
-                       streamed from disk and rides a single multipart request. Returns YAML \
-                       metadata (id, filename, mime_type, size, content_url) for each created \
-                       attachment. Mirrors `omni-dev atlassian jira attachment upload`."
+        description = "Upload one or more local files as attachments to a JIRA issue, e.g. \
+                       `key: PROJ-123, file_paths: [\"/tmp/shot.png\"]`. Provide `file_paths` \
+                       as absolute paths on the MCP server's filesystem; each is streamed from \
+                       disk and rides a single multipart request. Returns YAML metadata (id, \
+                       filename, mime_type, size, content_url) for each created attachment, plus \
+                       `media_id`, `collection`, and `jfm` — a ready-to-paste JFM image such as \
+                       `![shot.png](){type=file id=<media-id> collection=\"\"}` that embeds the \
+                       file in a comment or description. When the media ID cannot be resolved \
+                       the upload still succeeds: `media_id`/`jfm` are null and `warnings` says \
+                       why. To upload and embed in one step, pass `upload_images: true` to \
+                       `jira_comment`/`jira_write` instead, or reference an existing attachment \
+                       as `![alt](attachment:shot.png)`. Mirrors `omni-dev atlassian jira \
+                       attachment upload`."
     )]
     pub async fn jira_attachment_upload(
         &self,
@@ -2730,6 +2745,83 @@ mod tests {
         assert!(yaml.contains("key: PROJ-1"));
         assert!(yaml.contains("log.txt"));
         assert!(yaml.contains("10001"));
+    }
+
+    #[tokio::test]
+    async fn attachment_upload_yaml_adds_media_id_collection_and_jfm() {
+        let media_id = "3f1c9a2e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/issue/PROJ-1/attachments"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": "246725", "filename": "dcs33220_01.png", "mimeType": "image/png", "size": 3, "content": "https://example.com/246725"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/attachment/content/246725"))
+            .respond_with(ResponseTemplate::new(303).insert_header(
+                "Location",
+                format!(
+                    "https://api.media.atlassian.com/file/{media_id}/binary?token=t&collection="
+                ),
+            ))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dcs33220_01.png");
+        fs::write(&file, b"png").unwrap();
+
+        let client = mock_client(&server.uri());
+        let yaml =
+            attachment_upload_yaml(&client, "PROJ-1", &[file.to_string_lossy().into_owned()])
+                .await
+                .unwrap();
+        let parsed: serde_json::Value = serde_norway::from_str(&yaml).unwrap();
+        let entry = &parsed["uploaded"][0];
+        assert_eq!(entry["id"], "246725");
+        assert_eq!(entry["media_id"], media_id);
+        assert_eq!(entry["collection"], "");
+        assert_eq!(
+            entry["jfm"],
+            format!("![dcs33220_01.png](){{type=file id={media_id} collection=\"\"}}")
+        );
+        assert!(parsed.get("warnings").is_none());
+    }
+
+    #[tokio::test]
+    async fn attachment_upload_yaml_media_lookup_failure_still_succeeds() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/issue/PROJ-1/attachments"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": "10001", "filename": "log.txt", "mimeType": "text/plain", "size": 5, "content": "https://example.com/10001"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/attachment/content/10001"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("log.txt");
+        fs::write(&file, b"hello").unwrap();
+
+        let client = mock_client(&server.uri());
+        let yaml =
+            attachment_upload_yaml(&client, "PROJ-1", &[file.to_string_lossy().into_owned()])
+                .await
+                .unwrap();
+        let parsed: serde_json::Value = serde_norway::from_str(&yaml).unwrap();
+        assert!(parsed["uploaded"][0]["media_id"].is_null());
+        assert!(parsed["uploaded"][0]["jfm"].is_null());
+        assert!(parsed["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("attachment:10001"));
     }
 
     #[tokio::test]

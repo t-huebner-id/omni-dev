@@ -702,6 +702,102 @@ image:
 When parsing, `border-color` defaults to `#000000` and `border-size` defaults
 to `1` when only one is present.
 
+### Empty `collection`
+
+JIRA attachments live in the empty Media Services collection. ADF → JFM writes
+an empty collection as `collection=""`, which JFM → ADF reads back as the empty
+string, so a comment read with `jira_comment` and posted again keeps its
+images. The bare form `collection=` from older output parses the same way.
+
+### Embedding attachments (JIRA and Confluence)
+
+The `id` of a file media node is the file's **Media Services ID** (a UUID), not
+the attachment ID (`246725` in JIRA, `att12345` in Confluence). The
+`collection` differs too:
+
+| Product    | Media ID comes from                                           | `collection`          |
+|------------|---------------------------------------------------------------|-----------------------|
+| JIRA       | redirect of `GET /rest/api/3/attachment/content/{id}`         | `""` (empty)          |
+| Confluence | the attachment's `fileId`                                     | `contentId-<page id>` |
+
+omni-dev resolves both for you in three ways (Atlassian Cloud only; JIRA
+Server/Data Center serves attachments without a media ID).
+
+**1. Upload, then paste the snippet.** `jira_attachment_upload` and
+`confluence_attachment_upload` (CLI: `omni-dev atlassian jira attachment
+upload`, `omni-dev atlassian confluence attachment upload`) return, per file,
+`media_id`, `collection`, and `jfm`, a ready-to-paste image:
+
+```yaml
+uploaded:
+- id: '246725'
+  filename: dcs33220_01.png
+  media_id: 3f1c9a2e-5b7d-4e8f-9a0b-1c2d3e4f5a6b
+  collection: ''
+  jfm: '![dcs33220_01.png](){type=file id=3f1c9a2e-5b7d-4e8f-9a0b-1c2d3e4f5a6b collection=""}'
+```
+
+If the media ID cannot be resolved the upload still succeeds: `media_id` and
+`jfm` are `null` and `warnings` explains why.
+
+**2. Reference an existing attachment.** In bodies written with the tools
+below (and the matching CLI commands), an image target of the form
+`attachment:<id or filename>` is replaced by the attachment's media node before
+conversion. JIRA references resolve against the issue's attachments,
+Confluence references against the page's.
+
+| Tool                            | Attachments of                                    |
+|---------------------------------|---------------------------------------------------|
+| `jira_comment` (`action: add`)  | the issue `key`                                   |
+| `jira_comment_edit`             | the issue `key`                                   |
+| `jira_write` (`format: jfm`)    | the issue `key`                                   |
+| `confluence_write` (`jfm`)      | the page `id`                                     |
+| `confluence_comment_add`        | the page `id`                                     |
+| `confluence_comment_add_inline` | the page `id`                                     |
+| `confluence_comment_edit`       | the page `page_id` (required only when embedding) |
+
+`jira_create` and `confluence_create` do not embed: the issue or page has no
+attachments yet. Create it first, then write the body.
+
+```markdown
+![Step 1](attachment:dcs33220_01.png)
+
+![Step 2](attachment:246726){width=400}
+```
+
+- An attachment ID is tried first, then an exact filename.
+- Several JIRA attachments with the same filename resolve to the newest
+  (highest attachment ID), with a warning. Confluence allows one attachment per
+  filename on a page, so the question does not arise there.
+- An unknown attachment fails the call with the list of the issue's
+  attachments; nothing is posted.
+- Attributes after the image (`{width=400}`, `{layout=wide}`) are kept.
+- Images inside code blocks and inline code are left alone.
+- Put the image on its own line to get a block image (`mediaSingle`).
+
+**3. Upload local images in the same call.** With `upload_images: true` (CLI:
+`--upload-images`), images referenced by a local path are uploaded as
+attachments of the issue or page and embedded:
+
+```markdown
+![Step 1](img/step1.png)
+```
+
+- Relative paths resolve against the directory of the body file
+  (`body_path` / `content_path`, or the CLI input file). An inline body or
+  stdin accepts only absolute paths.
+- A file whose name and size match an existing attachment reuses it, and a
+  file referenced twice is uploaded once.
+- A missing file fails the call before anything is uploaded or posted.
+- With `dry_run` nothing is uploaded; the images that would be are listed.
+- Confluence refuses a second attachment with the same filename on a page.
+  If a file of that name but a different size exists, rename the local file
+  or reference the existing attachment with `attachment:`.
+- The flag is off by default because an upload writes to the issue or page.
+  Without it, local paths are sent unchanged (as an external image).
+
+URLs (`https://…`, `data:…`) are never uploaded.
+
 ## `localId` Preservation
 
 Many ADF nodes carry a `localId` attribute used by JIRA and Confluence for

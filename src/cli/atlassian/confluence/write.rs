@@ -5,8 +5,11 @@ use clap::Parser;
 
 use crate::atlassian::adf_validated::ValidatedAdfDocument;
 use crate::atlassian::confluence_api::ConfluenceApi;
+use crate::atlassian::media_embed::{has_embeddable_images, ConfluenceAttachmentStore};
 use crate::cli::atlassian::format::ContentFormat;
-use crate::cli::atlassian::helpers::{create_client, prepare_write, run_write};
+use crate::cli::atlassian::helpers::{
+    create_client, embed_input_images, prepare_write_text, read_input, run_write,
+};
 
 /// Pushes content to a Confluence page.
 #[derive(Parser)]
@@ -25,15 +28,41 @@ pub struct WriteCommand {
     #[arg(long)]
     pub force: bool,
 
-    /// Shows what would change without writing.
+    /// Shows what would change without writing. With `--upload-images`
+    /// nothing is uploaded.
     #[arg(long)]
     pub dry_run: bool,
+
+    /// Uploads images referenced by a local path in the JFM body (e.g.
+    /// `![shot](img/shot.png)`, relative to the input file) as attachments
+    /// of the page and embeds them. Without it local image paths are sent
+    /// unchanged; `![alt](attachment:<id or filename>)` is embedded either way.
+    #[arg(long)]
+    pub upload_images: bool,
 }
 
 impl WriteCommand {
     /// Reads input and pushes to the Confluence page.
     pub async fn execute(self) -> Result<()> {
-        let (adf, title, source) = prepare_write(self.file.as_deref(), &self.format)?;
+        let mut input = read_input(self.file.as_deref())?;
+        let mut client = None;
+        if matches!(self.format, ContentFormat::Jfm)
+            && has_embeddable_images(&input, self.upload_images)
+        {
+            let (embed_client, _instance_url) = create_client()?;
+            let api = ConfluenceApi::new(embed_client);
+            let store = ConfluenceAttachmentStore::new(&api, &self.id);
+            input = embed_input_images(
+                &store,
+                input,
+                self.file.as_deref(),
+                self.upload_images,
+                self.dry_run,
+            )
+            .await?;
+            client = Some(api);
+        }
+        let (adf, title, source) = prepare_write_text(&input, &self.format)?;
 
         if self.dry_run {
             return crate::cli::atlassian::helpers::print_dry_run(
@@ -45,8 +74,10 @@ impl WriteCommand {
         }
 
         let validated = ValidatedAdfDocument::try_new_with_source(adf, source.as_deref())?;
-        let (client, _instance_url) = create_client()?;
-        let api = ConfluenceApi::new(client);
+        let api = match client {
+            Some(api) => api,
+            None => ConfluenceApi::new(create_client()?.0),
+        };
 
         run_write(&self.id, &validated, &title, self.force, &api).await
     }
@@ -66,6 +97,7 @@ mod tests {
             format: ContentFormat::Jfm,
             force: false,
             dry_run: true,
+            upload_images: false,
         };
         assert_eq!(cmd.id, "12345");
         assert!(!cmd.force);
@@ -85,6 +117,7 @@ mod tests {
             format: ContentFormat::Adf,
             force: false,
             dry_run: true,
+            upload_images: false,
         };
 
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -110,6 +143,7 @@ mod tests {
             format: ContentFormat::Jfm,
             force: true,
             dry_run: false,
+            upload_images: false,
         };
 
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -132,6 +166,7 @@ mod tests {
             format: ContentFormat::Jfm,
             force: false,
             dry_run: true,
+            upload_images: false,
         };
 
         let rt = tokio::runtime::Runtime::new().unwrap();

@@ -14,8 +14,9 @@ use crate::atlassian::document::JfmDocument;
 use crate::atlassian::inline_comment::{
     audit_inline_comments, reanchor_inline_comment, CommentDrift, DriftStatus,
 };
+use crate::atlassian::media_embed::{has_embeddable_images, ConfluenceAttachmentStore};
 use crate::cli::atlassian::format::{output_as, ContentFormat, OutputFormat};
-use crate::cli::atlassian::helpers::{create_client, read_input};
+use crate::cli::atlassian::helpers::{create_client, embed_input_images, read_input};
 use crate::cli::confirm::{guard_destructive_with_io, GuardOptions, GuardOutcome};
 
 /// Manages comments on a Confluence page.
@@ -146,15 +147,32 @@ pub struct AddCommand {
     /// Input format.
     #[arg(long, value_enum, default_value_t = ContentFormat::Jfm)]
     pub format: ContentFormat,
+
+    /// Uploads images referenced by a local path in the JFM body (e.g.
+    /// `![shot](img/shot.png)`, relative to the input file) as attachments
+    /// of the page and embeds them. Without it local image paths are sent
+    /// unchanged; `![alt](attachment:<id or filename>)` is embedded either way.
+    #[arg(long)]
+    pub upload_images: bool,
 }
 
 impl AddCommand {
-    /// Reads input, converts to ADF, and posts the comment.
+    /// Reads input, embeds referenced images, converts to ADF, and posts the
+    /// comment.
     pub async fn execute(self) -> Result<()> {
-        let adf = parse_comment_input(self.file.as_deref(), self.format)?;
-
+        let input = read_input(self.file.as_deref())?;
         let (client, _instance_url) = create_client()?;
         let api = ConfluenceApi::new(client);
+        let input = embed_comment_images(
+            &api,
+            &self.id,
+            input,
+            self.file.as_deref(),
+            &self.format,
+            self.upload_images,
+        )
+        .await?;
+        let adf = parse_comment_text(&input, self.format)?;
         run_add_comment(&api, &self.id, &adf).await
     }
 }
@@ -181,15 +199,32 @@ pub struct AddInlineCommand {
     /// range.
     #[arg(long)]
     pub match_index: Option<usize>,
+
+    /// Uploads images referenced by a local path in the JFM body (e.g.
+    /// `![shot](img/shot.png)`, relative to the input file) as attachments
+    /// of the page and embeds them. Without it local image paths are sent
+    /// unchanged; `![alt](attachment:<id or filename>)` is embedded either way.
+    #[arg(long)]
+    pub upload_images: bool,
 }
 
 impl AddInlineCommand {
-    /// Reads input, resolves the anchor, and posts the inline comment.
+    /// Reads input, embeds referenced images, resolves the anchor, and posts
+    /// the inline comment.
     pub async fn execute(self) -> Result<()> {
-        let adf = parse_comment_input(self.file.as_deref(), self.format)?;
-
+        let input = read_input(self.file.as_deref())?;
         let (client, _instance_url) = create_client()?;
         let api = ConfluenceApi::new(client);
+        let input = embed_comment_images(
+            &api,
+            &self.id,
+            input,
+            self.file.as_deref(),
+            &self.format,
+            self.upload_images,
+        )
+        .await?;
+        let adf = parse_comment_text(&input, self.format)?;
         let anchor = api
             .resolve_anchor(&self.id, &self.anchor_text, self.match_index)
             .await?;
@@ -364,14 +399,48 @@ pub struct EditCommand {
     /// Input format.
     #[arg(long, value_enum, default_value_t = ContentFormat::Jfm)]
     pub format: ContentFormat,
+
+    /// ID of the page the comment is on. Needed only to embed images
+    /// (`attachment:` references or `--upload-images`), which resolve against
+    /// the page's attachments.
+    #[arg(long)]
+    pub page_id: Option<String>,
+
+    /// Uploads images referenced by a local path in the JFM body (e.g.
+    /// `![shot](img/shot.png)`, relative to the input file) as attachments
+    /// of the page and embeds them. Without it local image paths are sent
+    /// unchanged; `![alt](attachment:<id or filename>)` is embedded either way.
+    #[arg(long)]
+    pub upload_images: bool,
 }
 
 impl EditCommand {
-    /// Reads input, converts to ADF, and updates the comment.
+    /// Reads input, embeds referenced images, converts to ADF, and updates
+    /// the comment.
     pub async fn execute(self) -> Result<()> {
-        let adf = parse_comment_input(self.file.as_deref(), self.format)?;
+        let input = read_input(self.file.as_deref())?;
         let (client, _instance_url) = create_client()?;
         let api = ConfluenceApi::new(client);
+        let input = if has_embeddable_images(&input, self.upload_images) {
+            let page_id = self.page_id.as_deref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Embedding images in a comment needs --page-id: `attachment:` references \
+                     and --upload-images resolve against the attachments of the comment's page"
+                )
+            })?;
+            embed_comment_images(
+                &api,
+                page_id,
+                input,
+                self.file.as_deref(),
+                &self.format,
+                self.upload_images,
+            )
+            .await?
+        } else {
+            input
+        };
+        let adf = parse_comment_text(&input, self.format)?;
         api.update_page_comment(&self.comment_id, self.kind.into(), &adf)
             .await?;
         println!("Comment {} updated.", self.comment_id);
@@ -513,25 +582,42 @@ fn print_drifts(drifts: &[CommentDrift]) {
 /// Shared by `comment add` (footer) and `comment add-inline` so both surfaces
 /// accept the same input formats — JFM with frontmatter, raw markdown, or
 /// pre-built ADF JSON.
-fn parse_comment_input(file: Option<&str>, format: ContentFormat) -> Result<ValidatedAdfDocument> {
-    let input = read_input(file)?;
-
+fn parse_comment_text(input: &str, format: ContentFormat) -> Result<ValidatedAdfDocument> {
     let validated: ValidatedAdfDocument = match format {
         ContentFormat::Jfm => {
             if input.starts_with("---\n") {
-                let doc = JfmDocument::parse(&input)?;
+                let doc = JfmDocument::parse(input)?;
                 markdown_to_validated_adf(&doc.body)?
             } else {
-                markdown_to_validated_adf(&input)?
+                markdown_to_validated_adf(input)?
             }
         }
         ContentFormat::Adf => {
             let adf: AdfDocument =
-                serde_json::from_str(&input).context("Failed to parse ADF JSON input")?;
+                serde_json::from_str(input).context("Failed to parse ADF JSON input")?;
             ValidatedAdfDocument::try_new(adf)?
         }
     };
     Ok(validated)
+}
+
+/// Embeds the images a JFM comment body references, resolving them against
+/// the attachments of page `page_id`; ADF input passes through.
+async fn embed_comment_images(
+    api: &ConfluenceApi,
+    page_id: &str,
+    input: String,
+    file: Option<&str>,
+    format: &ContentFormat,
+    upload_images: bool,
+) -> Result<String> {
+    match format {
+        ContentFormat::Jfm => {
+            let store = ConfluenceAttachmentStore::new(api, page_id);
+            embed_input_images(&store, input, file, upload_images, false).await
+        }
+        ContentFormat::Adf => Ok(input),
+    }
 }
 
 /// Fetches and displays comments for a page.
@@ -801,8 +887,11 @@ mod tests {
         let file_path = temp_dir.path().join("comment.md");
         fs::write(&file_path, "Hello **world**\n").unwrap();
 
-        let adf =
-            parse_comment_input(Some(file_path.to_str().unwrap()), ContentFormat::Jfm).unwrap();
+        let adf = parse_comment_text(
+            &read_input(Some(file_path.to_str().unwrap())).unwrap(),
+            ContentFormat::Jfm,
+        )
+        .unwrap();
         assert!(!adf.content.is_empty());
     }
 
@@ -814,8 +903,11 @@ mod tests {
             "---\ntype: confluence\ninstance: https://org.atlassian.net\nid: \"12345\"\ntitle: Test\nspace_key: ENG\n---\n\nComment body\n";
         fs::write(&file_path, content).unwrap();
 
-        let adf =
-            parse_comment_input(Some(file_path.to_str().unwrap()), ContentFormat::Jfm).unwrap();
+        let adf = parse_comment_text(
+            &read_input(Some(file_path.to_str().unwrap())).unwrap(),
+            ContentFormat::Jfm,
+        )
+        .unwrap();
         assert!(!adf.content.is_empty());
     }
 
@@ -826,8 +918,11 @@ mod tests {
         let adf_json = r#"{"version":1,"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Hello"}]}]}"#;
         fs::write(&file_path, adf_json).unwrap();
 
-        let adf =
-            parse_comment_input(Some(file_path.to_str().unwrap()), ContentFormat::Adf).unwrap();
+        let adf = parse_comment_text(
+            &read_input(Some(file_path.to_str().unwrap())).unwrap(),
+            ContentFormat::Adf,
+        )
+        .unwrap();
         assert_eq!(adf.content.len(), 1);
     }
 
@@ -837,9 +932,11 @@ mod tests {
         let file_path = temp_dir.path().join("bad.json");
         fs::write(&file_path, "not json").unwrap();
 
-        assert!(
-            parse_comment_input(Some(file_path.to_str().unwrap()), ContentFormat::Adf).is_err()
-        );
+        assert!(parse_comment_text(
+            &read_input(Some(file_path.to_str().unwrap())).unwrap(),
+            ContentFormat::Adf
+        )
+        .is_err());
     }
 
     #[test]
@@ -854,8 +951,11 @@ mod tests {
         )
         .unwrap();
 
-        let err =
-            parse_comment_input(Some(file_path.to_str().unwrap()), ContentFormat::Jfm).unwrap_err();
+        let err = parse_comment_text(
+            &read_input(Some(file_path.to_str().unwrap())).unwrap(),
+            ContentFormat::Jfm,
+        )
+        .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("invalid ADF nesting"));
         assert!(msg.contains("`expand` cannot be a child of `panel`"));
@@ -880,6 +980,7 @@ mod tests {
     fn comment_command_add_variant() {
         let cmd = CommentCommand {
             command: CommentSubcommands::Add(AddCommand {
+                upload_images: false,
                 id: "12345".to_string(),
                 file: None,
                 format: ContentFormat::Jfm,
@@ -892,6 +993,7 @@ mod tests {
     fn comment_command_add_inline_variant() {
         let cmd = CommentCommand {
             command: CommentSubcommands::AddInline(AddInlineCommand {
+                upload_images: false,
                 id: "12345".to_string(),
                 file: None,
                 format: ContentFormat::Jfm,
@@ -935,6 +1037,8 @@ mod tests {
     fn comment_command_edit_variant() {
         let cmd = CommentCommand {
             command: CommentSubcommands::Edit(EditCommand {
+                page_id: None,
+                upload_images: false,
                 comment_id: "555".to_string(),
                 kind: CommentKindArg::Footer,
                 file: None,
@@ -1068,6 +1172,8 @@ mod tests {
         let _env = AtlassianEnvGuard::new(&server.uri(), "u@t.com", "tok");
         CommentCommand {
             command: CommentSubcommands::Edit(EditCommand {
+                page_id: None,
+                upload_images: false,
                 comment_id: "555".to_string(),
                 kind: CommentKindArg::Footer,
                 file: Some(file.to_string_lossy().into_owned()),
@@ -1477,6 +1583,7 @@ mod tests {
         fs::write(&body_path, "Hello").unwrap();
 
         let cmd = AddCommand {
+            upload_images: false,
             id: "12345".to_string(),
             file: Some(body_path.to_str().unwrap().to_string()),
             format: ContentFormat::Jfm,
@@ -1506,6 +1613,7 @@ mod tests {
         set_atlassian_env(&server.uri());
         let cmd = CommentCommand {
             command: CommentSubcommands::Add(AddCommand {
+                upload_images: false,
                 id: "12345".to_string(),
                 file: Some(body_path.to_str().unwrap().to_string()),
                 format: ContentFormat::Jfm,
@@ -1526,6 +1634,7 @@ mod tests {
         fs::write(&body_path, "Hello").unwrap();
 
         let cmd = AddInlineCommand {
+            upload_images: false,
             id: "12345".to_string(),
             file: Some(body_path.to_str().unwrap().to_string()),
             format: ContentFormat::Jfm,
@@ -1582,6 +1691,7 @@ mod tests {
         set_atlassian_env(&server.uri());
         let cmd = CommentCommand {
             command: CommentSubcommands::AddInline(AddInlineCommand {
+                upload_images: false,
                 id: "12345".to_string(),
                 file: Some(body_path.to_str().unwrap().to_string()),
                 format: ContentFormat::Jfm,

@@ -23,12 +23,16 @@ use crate::atlassian::api::{AtlassianApi, ContentItem};
 use crate::atlassian::client::AtlassianClient;
 use crate::atlassian::confluence_api::ConfluenceApi;
 use crate::atlassian::confluence_types::{
-    ChildPage, CommentKind, ConfluenceAttachmentPage, ConfluenceSpacePage, MovePosition,
-    PageSummaryPage,
+    ChildPage, CommentKind, ConfluenceAttachment, ConfluenceAttachmentPage, ConfluenceSpacePage,
+    MovePosition, PageSummaryPage,
 };
 use crate::atlassian::create::{prepend_warnings, resolve_confluence_create};
 use crate::atlassian::document::{content_item_to_document, JfmDocument, JfmFrontmatter};
 use crate::atlassian::inline_comment::{audit_inline_comments, reanchor_inline_comment};
+use crate::atlassian::media_embed::{
+    describe_confluence_upload, embed_body, has_embeddable_images, ConfluenceAttachmentStore,
+    EmbeddableAttachment,
+};
 use crate::cli::atlassian::confluence::download::{
     run_download, DownloadParams, ManifestEntry, OnConflict,
 };
@@ -160,8 +164,21 @@ pub struct ConfluenceWriteParams {
     /// Format of `content`: `"jfm"` (default markdown) or `"adf"` (raw ADF JSON).
     #[serde(default)]
     pub format: Option<String>,
+    /// Upload images the body references by local path (e.g.
+    /// `![screenshot](img/shot.png)`) as attachments of the page and embed
+    /// them. Relative paths resolve against the directory of `content_path`;
+    /// an inline `content` accepts only absolute paths. A local file whose name
+    /// and size match an existing attachment of the page reuses it instead of
+    /// uploading again. Defaults to `false`: local image paths are then sent
+    /// unchanged, because an upload writes to the page.
+    /// `![alt](attachment:<id or filename>)` references to existing page
+    /// attachments are embedded either way.
+    #[serde(default)]
+    pub upload_images: bool,
     /// When true, validate and return the would-be request (method, path,
-    /// body) without updating the page. Defaults to `false`.
+    /// body) without updating the page. Defaults to `false`. With
+    /// `upload_images`, a dry run uploads nothing and lists the images it
+    /// would upload.
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -330,6 +347,17 @@ pub struct ConfluenceCommentAddParams {
     /// exclusive with `content`.
     #[serde(default)]
     pub content_path: Option<String>,
+    /// Upload images the body references by local path (e.g.
+    /// `![screenshot](img/shot.png)`) as attachments of the page and embed
+    /// them. Relative paths resolve against the directory of `content_path`;
+    /// an inline `content` accepts only absolute paths. A local file whose name
+    /// and size match an existing attachment of the page reuses it instead of
+    /// uploading again. Defaults to `false`: local image paths are then sent
+    /// unchanged, because an upload writes to the page.
+    /// `![alt](attachment:<id or filename>)` references to existing page
+    /// attachments are embedded either way.
+    #[serde(default)]
+    pub upload_images: bool,
 }
 
 /// Parameters for the `confluence_comment_add_inline` tool.
@@ -346,6 +374,17 @@ pub struct ConfluenceCommentAddInlineParams {
     /// exclusive with `content`.
     #[serde(default)]
     pub content_path: Option<String>,
+    /// Upload images the body references by local path (e.g.
+    /// `![screenshot](img/shot.png)`) as attachments of the page and embed
+    /// them. Relative paths resolve against the directory of `content_path`;
+    /// an inline `content` accepts only absolute paths. A local file whose name
+    /// and size match an existing attachment of the page reuses it instead of
+    /// uploading again. Defaults to `false`: local image paths are then sent
+    /// unchanged, because an upload writes to the page.
+    /// `![alt](attachment:<id or filename>)` references to existing page
+    /// attachments are embedded either way.
+    #[serde(default)]
+    pub upload_images: bool,
     /// Exact text on the page that the comment should anchor to.
     pub anchor_text: String,
     /// 1-based occurrence to anchor to when `anchor_text` appears more than
@@ -410,6 +449,22 @@ pub struct ConfluenceCommentEditParams {
     /// `content`.
     #[serde(default)]
     pub content_path: Option<String>,
+    /// ID of the page the comment is on (e.g. `12345`). Needed only to embed
+    /// images — `![alt](attachment:…)` or `upload_images` — because those
+    /// resolve against the page's attachments; omit it otherwise.
+    #[serde(default)]
+    pub page_id: Option<String>,
+    /// Upload images the body references by local path (e.g.
+    /// `![screenshot](img/shot.png)`) as attachments of the page and embed
+    /// them. Relative paths resolve against the directory of `content_path`;
+    /// an inline `content` accepts only absolute paths. A local file whose name
+    /// and size match an existing attachment of the page reuses it instead of
+    /// uploading again. Defaults to `false`: local image paths are then sent
+    /// unchanged, because an upload writes to the page.
+    /// `![alt](attachment:<id or filename>)` references to existing page
+    /// attachments are embedded either way.
+    #[serde(default)]
+    pub upload_images: bool,
 }
 
 /// Parameters for the `confluence_comment_delete` tool.
@@ -728,6 +783,44 @@ struct MutationResult<'a> {
 // ── Helpers ─────────────────────────────────────────────────────────
 
 /// Parses a `format` param (`"jfm"`/`"adf"`, case-insensitive).
+/// Embeds the images of a JFM body bound for Confluence page `page_id` (see
+/// [`embed_body`]).
+async fn embed_page_body(
+    api: &ConfluenceApi,
+    page_id: &str,
+    body: String,
+    body_path: Option<&str>,
+    upload_images: bool,
+    dry_run: bool,
+) -> Result<(String, Vec<String>)> {
+    let store = ConfluenceAttachmentStore::new(api, page_id);
+    embed_body(&store, body, body_path, upload_images, dry_run).await
+}
+
+/// Builds a success result, with image-embedding notes in a second content
+/// block so the first keeps its usual shape.
+fn success_with_notes(text: String, notes: &[String]) -> CallToolResult {
+    let mut content = vec![Content::text(text)];
+    if !notes.is_empty() {
+        let notes: Vec<String> = notes.iter().map(|note| format!("- {note}")).collect();
+        content.push(Content::text(format!(
+            "Image embedding:\n{}\n",
+            notes.join("\n")
+        )));
+    }
+    CallToolResult::success(content)
+}
+
+/// Uploaded Confluence attachment with its embedding fields.
+#[derive(Serialize)]
+struct ConfluenceUploadResult {
+    #[serde(flatten)]
+    attachment: EmbeddableAttachment<ConfluenceAttachment>,
+    /// Media-ID lookup failures (the upload itself succeeded).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
+}
+
 fn parse_format(raw: Option<&str>) -> Result<ContentFormat> {
     match raw.map(str::to_ascii_lowercase).as_deref() {
         None | Some("jfm") => Ok(ContentFormat::Jfm),
@@ -1294,7 +1387,11 @@ pub async fn upload_attachment_result(
     let attachment = api
         .upload_attachment(page_id, path, filename, comment, minor_edit)
         .await?;
-    to_yaml(&attachment)
+    let (attachment, warnings) = describe_confluence_upload(api, page_id, attachment).await;
+    to_yaml(&ConfluenceUploadResult {
+        attachment,
+        warnings,
+    })
 }
 
 /// Uploads a new binary version of an existing attachment and returns YAML.
@@ -1552,6 +1649,13 @@ impl OmniDevServer {
                        path the server reads) — not both. Prefer `content_path` when the body is \
                        already on disk: emitting a large body inline is slow, and pages routinely \
                        exceed that threshold; the inline form is fine for short bodies. \
+                       Embed images with `![alt](attachment:shot.png)` (an existing attachment of the \
+                       page, by filename or attachment id) — it is resolved to the attachment's \
+                       media node before posting, and an unknown attachment fails the call \
+                       without posting. Set `upload_images: true` to also upload images \
+                       referenced by a local path (e.g. `![alt](img/shot.png)`, relative to the \
+                       `content_path` file) to the page and embed them in the same call; off by \
+                       default because it writes attachments. \
                        Set `dry_run: true` first when uncertain about required fields or \
                        formatting — validates the input and returns the request that would be \
                        sent (method, path, body) without updating the page. \
@@ -1568,10 +1672,28 @@ impl OmniDevServer {
             "content",
         )
         .map_err(tool_error)?;
+        let (content, notes) = if matches!(format, ContentFormat::Jfm)
+            && has_embeddable_images(&content, params.upload_images)
+        {
+            let (client, _url) = create_client().map_err(tool_error)?;
+            let api = ConfluenceApi::new(client);
+            embed_page_body(
+                &api,
+                &params.id,
+                content,
+                params.content_path.as_deref(),
+                params.upload_images,
+                params.dry_run,
+            )
+            .await
+            .map_err(tool_error)?
+        } else {
+            (content, Vec::new())
+        };
         let text = run_confluence_write(&params.id, &content, format, params.dry_run)
             .await
             .map_err(tool_error)?;
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(success_with_notes(text, &notes))
     }
 
     /// Tool: delete a Confluence page. Destructive — requires `confirm: true`.
@@ -1883,7 +2005,13 @@ impl OmniDevServer {
         description = "Post a markdown comment to a Confluence page as a page-level \
                        footer comment. The content is converted to ADF before posting. \
                        Supply the body as `content` (inline) OR `content_path` (a filesystem \
-                       path the server reads) — not both. \
+                       path the server reads) — not both. Embed images with `![alt](attachment:shot.png)` (an existing attachment of the \
+                       page, by filename or attachment id) — it is resolved to the attachment's \
+                       media node before posting, and an unknown attachment fails the call \
+                       without posting. Set `upload_images: true` to also upload images \
+                       referenced by a local path (e.g. `![alt](img/shot.png)`, relative to the \
+                       `content_path` file) to the page and embed them in the same call; off by \
+                       default because it writes attachments. \
                        For inline (anchored) comments, use \
                        `confluence_comment_add_inline`. Mirrors \
                        `omni-dev atlassian confluence comment add`."
@@ -1900,10 +2028,20 @@ impl OmniDevServer {
         .map_err(tool_error)?;
         let (client, _url) = create_client().map_err(tool_error)?;
         let api = ConfluenceApi::new(client);
+        let (content, notes) = embed_page_body(
+            &api,
+            &params.id,
+            content,
+            params.content_path.as_deref(),
+            params.upload_images,
+            false,
+        )
+        .await
+        .map_err(tool_error)?;
         let yaml = add_comment_result(&api, &params.id, &content)
             .await
             .map_err(tool_error)?;
-        Ok(CallToolResult::success(vec![Content::text(yaml)]))
+        Ok(success_with_notes(yaml, &notes))
     }
 
     /// Posts an inline (anchored) comment to a Confluence page.
@@ -1912,7 +2050,13 @@ impl OmniDevServer {
                        Confluence page (an inline comment). For a page-level comment not tied \
                        to any text, use `confluence_comment_add` instead. \
                        Supply the body as `content` (inline) OR `content_path` (a filesystem \
-                       path the server reads) — not both. \
+                       path the server reads) — not both. Embed images with `![alt](attachment:shot.png)` (an existing attachment of the \
+                       page, by filename or attachment id) — it is resolved to the attachment's \
+                       media node before posting, and an unknown attachment fails the call \
+                       without posting. Set `upload_images: true` to also upload images \
+                       referenced by a local path (e.g. `![alt](img/shot.png)`, relative to the \
+                       `content_path` file) to the page and embed them in the same call; off by \
+                       default because it writes attachments. \
                        `anchor_text` must match the on-page text \
                        exactly; if it appears multiple times, pass `match_index` \
                        (1-based) to pick which occurrence. Errors if the anchor \
@@ -1931,6 +2075,16 @@ impl OmniDevServer {
         .map_err(tool_error)?;
         let (client, _url) = create_client().map_err(tool_error)?;
         let api = ConfluenceApi::new(client);
+        let (content, notes) = embed_page_body(
+            &api,
+            &params.id,
+            content,
+            params.content_path.as_deref(),
+            params.upload_images,
+            false,
+        )
+        .await
+        .map_err(tool_error)?;
         let yaml = add_inline_comment_result(
             &api,
             &params.id,
@@ -1940,7 +2094,7 @@ impl OmniDevServer {
         )
         .await
         .map_err(tool_error)?;
-        Ok(CallToolResult::success(vec![Content::text(yaml)]))
+        Ok(success_with_notes(yaml, &notes))
     }
 
     /// Edits an existing Confluence comment's body.
@@ -1948,8 +2102,16 @@ impl OmniDevServer {
         description = "Edit an existing Confluence comment's body (by `comment_id` from \
                        `confluence_comment_list`). `kind` must be \"footer\" or \"inline\". The \
                        new body replaces the current text; supply it as `content` (inline) OR \
-                       `content_path` (a filesystem path the server reads) — not both. Returns \
-                       YAML. Mirrors `omni-dev atlassian confluence comment edit`."
+                       `content_path` (a filesystem path the server reads) — not both. \
+                       Embed images with `![alt](attachment:shot.png)` (an existing attachment of the \
+                       page, by filename or attachment id) — it is resolved to the attachment's \
+                       media node before saving, and an unknown attachment fails the call \
+                       without saving. Set `upload_images: true` to also upload images \
+                       referenced by a local path (e.g. `![alt](img/shot.png)`, relative to the \
+                       `content_path` file) to the page and embed them in the same call; off by \
+                       default because it writes attachments. \
+                       Embedding needs the comment's `page_id`. Returns YAML. Mirrors \
+                       `omni-dev atlassian confluence comment edit`."
     )]
     pub async fn confluence_comment_edit(
         &self,
@@ -1964,10 +2126,30 @@ impl OmniDevServer {
         let kind = parse_comment_kind(&params.kind).map_err(tool_error)?;
         let (client, _url) = create_client().map_err(tool_error)?;
         let api = ConfluenceApi::new(client);
+        let (content, notes) = if has_embeddable_images(&content, params.upload_images) {
+            let page_id = params.page_id.as_deref().ok_or_else(|| {
+                tool_error(anyhow::anyhow!(
+                    "Embedding images in a comment needs `page_id`: `attachment:` references \
+                     and `upload_images` resolve against the attachments of the comment's page"
+                ))
+            })?;
+            embed_page_body(
+                &api,
+                page_id,
+                content,
+                params.content_path.as_deref(),
+                params.upload_images,
+                false,
+            )
+            .await
+            .map_err(tool_error)?
+        } else {
+            (content, Vec::new())
+        };
         let yaml = edit_comment_result(&api, &params.comment_id, kind, &content)
             .await
             .map_err(tool_error)?;
-        Ok(CallToolResult::success(vec![Content::text(yaml)]))
+        Ok(success_with_notes(yaml, &notes))
     }
 
     /// Deletes a Confluence comment.
@@ -2201,7 +2383,13 @@ impl OmniDevServer {
                        streamed from disk, never fully buffered). Optional `filename` \
                        overrides the stored name; `comment` is recorded as a version note; \
                        `minor_edit` (default false) marks the upload as minor. \
-                       Returns YAML describing the new attachment. Mirrors \
+                       Returns YAML describing the new attachment, plus `media_id` (the file \
+                       id), `collection` (`contentId-<page id>`), and `jfm` — a ready-to-paste \
+                       JFM image such as `![shot.png](){type=file id=<media-id> \
+                       collection=contentId-12345}` that embeds the file in the page or a \
+                       comment. To upload and embed in one step, pass `upload_images: true` to \
+                       `confluence_write`/`confluence_comment_add` instead, or reference an \
+                       existing attachment as `![alt](attachment:shot.png)`. Mirrors \
                        `omni-dev atlassian confluence attachment upload`."
     )]
     pub async fn confluence_attachment_upload(
@@ -4670,6 +4858,7 @@ mod tests {
         let server = make_server();
         let result = server
             .confluence_write(Parameters(ConfluenceWriteParams {
+                upload_images: false,
                 dry_run: false,
                 id: "12345".to_string(),
                 content: Some("New body".to_string()),
@@ -4713,6 +4902,7 @@ mod tests {
         let server = make_server();
         let result = server
             .confluence_write(Parameters(ConfluenceWriteParams {
+                upload_images: false,
                 dry_run: false,
                 id: "12345".to_string(),
                 content: None,
@@ -4730,6 +4920,7 @@ mod tests {
         let server = make_server();
         let err = server
             .confluence_write(Parameters(ConfluenceWriteParams {
+                upload_images: false,
                 dry_run: false,
                 id: "12345".to_string(),
                 content: Some("inline".to_string()),
@@ -4749,6 +4940,7 @@ mod tests {
         let server = make_server();
         let err = server
             .confluence_write(Parameters(ConfluenceWriteParams {
+                upload_images: false,
                 dry_run: false,
                 id: "12345".to_string(),
                 content: None,
@@ -4767,6 +4959,7 @@ mod tests {
         let server = make_server();
         let result = server
             .confluence_write(Parameters(ConfluenceWriteParams {
+                upload_images: false,
                 dry_run: false,
                 id: "12345".to_string(),
                 content: Some("body".to_string()),
@@ -4785,6 +4978,7 @@ mod tests {
         let server = make_server();
         let result = server
             .confluence_write(Parameters(ConfluenceWriteParams {
+                upload_images: false,
                 dry_run: false,
                 id: "12345".to_string(),
                 content: Some("body".to_string()),
@@ -5651,6 +5845,112 @@ mod tests {
         .unwrap();
         assert!(yaml.contains("id: r1"));
         assert!(yaml.contains("kind: inline"));
+    }
+
+    // ── image embedding ────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn upload_attachment_result_adds_media_fields() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path(
+                "/wiki/rest/api/content/12345/child/attachment",
+            ))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "results": [{
+                        "id": "att2",
+                        "title": "shot.png",
+                        "extensions": {"mediaType": "image/png", "fileSize": 3, "fileId": "f-2"},
+                        "container": {"id": "12345"}
+                    }]
+                })),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shot.png");
+        std::fs::write(&file, b"png").unwrap();
+
+        let yaml = upload_attachment_result(
+            &phase2d_mock_api(&server),
+            "12345",
+            file.to_str().unwrap(),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let parsed: serde_json::Value = serde_norway::from_str(&yaml).unwrap();
+        assert_eq!(parsed["id"], "att2");
+        assert_eq!(parsed["file_id"], "f-2");
+        assert_eq!(parsed["media_id"], "f-2");
+        assert_eq!(parsed["collection"], "contentId-12345");
+        assert_eq!(
+            parsed["jfm"],
+            "![shot.png](){type=file id=f-2 collection=contentId-12345}"
+        );
+        assert!(parsed.get("warnings").is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn confluence_comment_add_embeds_attachment_reference() {
+        let _lock = env_lock();
+        let srv = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path(
+                "/wiki/api/v2/pages/12345/attachments",
+            ))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "results": [{"id": "att1", "title": "shot.png", "fileSize": 3, "fileId": "f-1"}]
+                })),
+            )
+            .mount(&srv)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/wiki/api/v2/footer-comments"))
+            // The ADF body travels as a JSON string, so match unquoted fragments.
+            .and(wiremock::matchers::body_string_contains("f-1"))
+            .and(wiremock::matchers::body_string_contains("contentId-12345"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "c9"})),
+            )
+            .expect(1)
+            .mount(&srv)
+            .await;
+        let _env = EnvGuard::set(&srv.uri());
+
+        let result = make_server()
+            .confluence_comment_add(Parameters(ConfluenceCommentAddParams {
+                id: "12345".to_string(),
+                content: Some("![Step 1](attachment:shot.png)".to_string()),
+                content_path: None,
+                upload_images: false,
+            }))
+            .await
+            .unwrap();
+        assert!(!result.is_error.unwrap_or(false));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn confluence_comment_edit_embedding_requires_page_id() {
+        let _lock = env_lock();
+        let srv = wiremock::MockServer::start().await;
+        let _env = EnvGuard::set(&srv.uri());
+        let err = make_server()
+            .confluence_comment_edit(Parameters(ConfluenceCommentEditParams {
+                comment_id: "555".to_string(),
+                kind: "footer".to_string(),
+                content: Some("![x](attachment:shot.png)".to_string()),
+                content_path: None,
+                page_id: None,
+                upload_images: false,
+            }))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("needs `page_id`"));
     }
 
     // ── add_comment_result ─────────────────────────────────────────
@@ -6805,6 +7105,8 @@ mod tests {
                 kind: "footer".to_string(),
                 content: Some("revised".to_string()),
                 content_path: None,
+                page_id: None,
+                upload_images: false,
             }))
             .await
             .unwrap();
