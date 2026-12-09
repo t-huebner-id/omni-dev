@@ -101,24 +101,29 @@ recipes, the `$fpath`/`compinit` setup zsh requires, and troubleshooting.
 
 ## 🆚 How omni-dev Compares
 
-omni-dev sits in two adjacent spaces — AI commit-message tooling and
-Atlassian/dev-workflow MCP servers. The tables below contrast the
-incumbents on the dimensions a first-time reader is most likely to weigh.
-In every cell, `✅` means full / native support, `⚠` means partial or
-available only with caveats, and `❌` means not supported — and omni-dev's
-own limitations are flagged just as honestly (the `⚠` marks in its own
-columns).
+omni-dev pairs AI commit-message tooling with developer workflow services
+(Snowflake, browser bridge, worktrees, and MCP). The table below
+contrasts omni-dev with incumbent AI commit tools on the dimensions a
+first-time reader is most likely to weigh. In every cell, `✅` means full /
+native support, `⚠` means partial or available only with caveats, and `❌`
+means not supported — and omni-dev's own limitations are flagged just as
+honestly (the `⚠` marks in its own columns).
 
-Beyond these two niches, omni-dev also ships a supervised **daemon** that
+(Atlassian Jira and Confluence tooling moved to
+[jiraiya](https://github.com/rust-works/jiraiya); Gmail and Drive moved to
+[gwi](https://github.com/rust-works/gwi); Datadog functionality was removed
+in favour of [pup](https://github.com/DataDog/pup); the Anthropic gateway was
+removed in favour of [airmate](https://github.com/rust-works/airmate).)
+
+Beyond commit tooling, omni-dev also ships a supervised **daemon** that
 hosts a **browser bridge** (an authenticated proxy that runs requests
 through a logged-in browser tab for SSO-gated dashboards such as Grafana
 and Loki), a **Snowflake** SQL service (one external-browser SSO session
 reused for concurrent queries), and a **worktrees** registry (one live view of
 the repos open across every VS Code window), plus a local append-only
-**request log** (`omni-dev log`). These have no direct incumbent in either
-table below, so
-they are called out here rather than scored against tools that don't aim
-for them.
+**request log** (`omni-dev log`). These have no direct incumbent in the
+table below, so they are called out here rather than scored against tools
+that don't aim for them.
 
 ### vs AI commit tools
 
@@ -132,36 +137,6 @@ for them.
 | Multi-backend (Anthropic / Bedrock / OpenAI / Ollama) | ✅                                   | ✅                                                       | ✅                                                 |
 | Conventional Commits                                  | ✅                                   | ✅                                                       | ⚠ config                                          |
 | Language / runtime                                    | Rust (static binary)                | Node.js                                                 | Node.js                                           |
-
-### vs Atlassian-workflow MCP servers
-
-omni-dev's MCP server also exposes Git tools (commit analysis, twiddling,
-PR creation), Datadog tools, and an `ai_chat` proxy — surfaces the
-Atlassian-focused servers don't aim for. The table below compares only
-Atlassian capability depth.
-
-|                                         | omni-dev MCP                                                                          | [sooperset/mcp-atlassian](https://github.com/sooperset/mcp-atlassian)             | [Atlassian official (Rovo)](https://github.com/atlassian/atlassian-mcp-server)                              |
-|-----------------------------------------|---------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------|
-| Jira REST surface                       | ✅ 36 tools (agile, fields, dev panel, links, watchers, worklogs, versions, changelog) | ✅ 49 tools (above + JSM, proforma forms, SLA, batch ops)                          | ⚠ 14 tools (basic CRUD, search, transitions, worklogs only)                                                 |
-| Confluence REST surface                 | ✅ 25 tools (history, diff, attachments, labels, spaces, inline + footer comments)     | ✅ 24 tools (history, diff, attachments, labels; **no inline comments / spaces**)  | ⚠ 12 tools (inline + footer comments, spaces; **no delete / move / history / diff / attachments / labels**) |
-| Lossless JFM ↔ ADF round-trip           | ✅ full ADF node set (schema v56.1.18) + unsupported-node escape                       | ❌                                                                                 | ⚠ raw ADF, model-dependent                                                                                  |
-| Anchored review-comment preservation    | ✅ annotation marks survive round-trip                                                 | ❌ anchor stripped, comments orphaned                                              | ⚠ ADF carries anchors; model-dependent                                                                      |
-| Pre-flight ADF schema validation        | ✅ nesting + arity, before write                                                       | ❌                                                                                 | ❌                                                                                                           |
-| Offline JFM ↔ ADF conversion (no creds) | ✅ `atlassian_convert`                                                                 | ❌                                                                                 | ❌                                                                                                           |
-| Cloud + Server + Data Center            | ⚠ Cloud verified                                                                      | ✅ Cloud + Server (v6+) + DC (Jira v8.14+)                                         | ❌ Cloud only                                                                                                |
-| Auth                                    | ⚠ API token only                                                                      | ✅ API token / PAT / OAuth 2.0                                                     | ✅ OAuth 2.1 / API token                                                                                     |
-
-_Last verified: 2026-06-23. omni-dev and sooperset rows are live-tested — a
-`tools/list` enumeration (omni-dev branch build vs
-`ghcr.io/sooperset/mcp-atlassian:latest`) plus a live read→write→read fidelity
-cycle on a complex page. Atlassian Rovo's server accepts the API token but
-gates tool **execution** behind an org-admin grant, so its rows combine
-Atlassian's
-[Supported tools](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/supported-tools/)
-docs with the ADF-passthrough reasoning (raw ADF can round-trip, but only if
-the model echoes it faithfully — no deterministic guarantee), not a live run.
-Refresh quarterly or whenever a release-note search for the comparators flags
-a relevant change._
 
 ## 📋 Core Commands
 
@@ -215,86 +190,33 @@ omni-dev git branch create pr --save-only pr-description.yaml
 omni-dev git branch create pr --auto-apply
 ```
 
-### 📝 Atlassian Integration
+### 📝 Atlassian Integration (moved to jiraiya)
 
-Read, write, and manage JIRA issues and Confluence pages from the command line:
+All Jira, Confluence, JFM conversion, and Atlassian authentication commands and
+MCP tools have moved to **[jiraiya](https://github.com/rust-works/jiraiya)**
+(`cargo install jiraiya --features mcp`, binaries `jiraiya` and `jiraiya-mcp`).
 
-```bash
-# Authenticate with Atlassian Cloud
-omni-dev atlassian auth login
-
-# Check authentication status
-omni-dev atlassian auth status
-
-# Fetch a JIRA issue as markdown
-omni-dev atlassian jira read PROJ-123
-
-# Fetch as raw ADF JSON
-omni-dev atlassian jira read PROJ-123 --format adf
-
-# Push markdown changes back to JIRA
-omni-dev atlassian jira write PROJ-123 issue.md
-
-# Interactive edit: fetch, edit in $EDITOR, push
-omni-dev atlassian jira edit PROJ-123
-
-# Search issues with JQL
-omni-dev atlassian jira search --project PROJ --status Open
-
-# Create an issue
-omni-dev atlassian jira create issue.md --project PROJ --summary "Fix bug"
-
-# Transition an issue
-omni-dev atlassian jira transition PROJ-123 "In Progress"
-
-# Confluence: read, search, create pages
-omni-dev atlassian confluence read 12345
-omni-dev atlassian confluence search --space ENG --title auth
-omni-dev atlassian confluence create page.md --space ENG --title "New Page"
-
-# Convert markdown to ADF JSON (offline)
-omni-dev atlassian convert to-adf input.md
-```
-
-Self-hosted PATs use `atlassian auth login --auth-mode bearer` without email.
-See [PAT authentication and compatibility limits](docs/user-guide.md#serverdata-center-personal-access-tokens);
-most service operations still target Cloud APIs.
-
-Moving to [jiraiya](https://github.com/rust-works/jiraiya)?
-`omni-dev atlassian migrate secrets` copies your connection settings across; see
-[Migrating to jiraiya](docs/user-guide.md#migrating-to-jiraiya).
-
-### 📊 Datadog Integration (read-only)
-
-Authenticate against the Datadog API and query metrics, monitors, dashboards,
-logs, events, SLOs, hosts, and downtimes. See the [Datadog integration
-guide](docs/datadog.md) for the full subcommand reference, authentication
-setup, rate-limit behaviour, and troubleshooting.
+To copy your existing Atlassian connection settings from
+`~/.omni-dev/settings.json` to `~/.jiraiya/settings.json`, run:
 
 ```bash
-# Configure Datadog API credentials (prompts for API key, APP key, and site)
-omni-dev datadog auth login
-
-# Verify the credentials by calling /api/v1/validate
-omni-dev datadog auth status
-
-# Query metrics, monitors, dashboards, logs, and SLOs
-omni-dev datadog metrics query --query 'avg:system.cpu.user{*}' --from 15m
-omni-dev datadog monitor list --tags env:prod
-omni-dev datadog dashboard list
-omni-dev datadog logs search --filter 'service:api status:error' --from 1h
-omni-dev datadog slo list --tags team:platform
+omni-dev atlassian migrate secrets
 ```
 
-`DATADOG_SITE` defaults to `datadoghq.com`. Other regions (`datadoghq.eu`,
-`us3.datadoghq.com`, `us5.datadoghq.com`, `ap1.datadoghq.com`, `ddog-gov.com`)
-are recognised without warning. Environment variables `DATADOG_API_KEY`,
-`DATADOG_APP_KEY`, `DATADOG_SITE` override the stored settings. For on-prem
-or proxied installs, set `DATADOG_API_URL` to override the site-derived URL.
+See [Migrating to jiraiya](docs/user-guide.md#migrating-to-jiraiya) and
+jiraiya's [migrating from omni-dev guide](https://github.com/rust-works/jiraiya/blob/main/docs/migrating-from-omni-dev.md).
 
-All Datadog subcommands are also exposed as MCP tools (`datadog_*`) — see
-[docs/mcp.md](docs/mcp.md#datadog-14-tools). For the full guide covering
-every family with worked examples, see [docs/datadog.md](docs/datadog.md).
+### 📊 Datadog Integration (removed — use `pup`)
+
+Datadog functionality has been removed from omni-dev in favour of Datadog's own
+CLI, **[pup](https://github.com/DataDog/pup)** (`brew tap datadog-labs/pack &&
+brew install datadog-labs/pack/pup`), and
+[Datadog's MCP server](https://www.datadoghq.com/product/ai/mcp-server/). Use
+`pup --read-only` to block write operations (matching omni-dev's former
+read-only posture), and authenticate with `pup auth login` or `DD_API_KEY`,
+`DD_APP_KEY`, and `DD_SITE` (mapping from `DATADOG_API_KEY`,
+`DATADOG_APP_KEY`, and `DATADOG_SITE`). See the
+[user guide](docs/user-guide.md#datadog-removed--use-pup).
 
 ### 📧 Gmail and 📁 Drive (moved to gwi)
 
@@ -436,7 +358,7 @@ secret is ever written** (auth headers are redacted, bodies opt-in). See
 omni-dev log
 
 # Filter by service and status class, or a query expression; follow live
-omni-dev log --service jira --status 5xx
+omni-dev log --service snowflake --status 5xx
 omni-dev log --query 'method:POST AND status:4xx' --follow
 
 # Full records as JSON (byte-identical to the on-disk lines)
@@ -483,19 +405,21 @@ omni-dev sessions list
 
 Runs on the daemon, so it is Unix-only.
 
-### 🔀 Anthropic Gateway
+### 🔀 Anthropic Gateway (removed — use `airmate`)
 
-`omni-dev ai gateway` serves the Anthropic Messages API in front of a model
-that speaks the OpenAI protocol (OpenAI, Ollama, LM Studio, vLLM, OpenRouter,
-Fireworks), so Claude Code and the Anthropic SDKs can use it. It runs
-standalone or as the daemon's `anthropic-gateway` service, on `127.0.0.1`
-behind a token. See [docs/anthropic-gateway.md](docs/anthropic-gateway.md).
+The Anthropic Messages gateway (`omni-dev ai gateway` and the daemon's
+`anthropic-gateway` service) has been removed from omni-dev in favour of
+**[airmate](https://github.com/rust-works/airmate)**, a standalone local AI
+router covering the same ground and more. Install it from its repository:
 
 ```bash
-OMNI_DEV_GATEWAY_UPSTREAM_URL=http://localhost:11434 OMNI_DEV_GATEWAY_MODEL=qwen3-coder \
-  omni-dev ai gateway serve
-eval "$(omni-dev ai gateway env)" && claude
+cargo install --git https://github.com/rust-works/airmate airmate
 ```
+
+Replace `omni-dev ai gateway serve` / `env` / `fields` with `airmate serve` /
+`env` / `fields`, `OMNI_DEV_GATEWAY_*` with `AIRMATE_*`, and regenerate client
+settings with `airmate env` (stop omni-dev's gateway first, as both default to
+port 9997).
 
 ### ⚖️ Jev Judgments
 
@@ -620,31 +544,20 @@ omni-dev over stdio instead of shelling out to the CLI. The server is
 delivered as a second binary, `omni-dev-mcp`, gated behind the `mcp` Cargo
 feature (see [ADR-0021](docs/adrs/adr-0021.md)).
 
-Tools cover six domains:
+Tools cover git, AI/config/Jev, Snowflake, browser bridge, transcripts, and request logs:
 
 | Domain | Examples |
 |--------|----------|
-| **Git** (5) | `git_view_commits`, `git_branch_info`, `git_check_commits`, `git_twiddle_commits`, `git_create_pr` |
-| **JIRA** (28) | core read/write/search/transition/comment/link/dev/delete; sprints, boards, watchers, worklogs, fields, attachments, projects, changelog |
-| **Confluence** (13) | read/write/search/create/delete/download/children, comments, labels, user search |
-| **Atlassian shared** (2) | `atlassian_auth_status`, `atlassian_convert` (offline JFM ↔ ADF) |
-| **Datadog** (14) | metrics, monitors, dashboards, logs, events, SLOs, hosts, downtimes, metrics catalog |
-| **AI / Config** (5) | `ai_chat` (one-shot chat), `claude_skills_*` (sync / clean / status for `.claude/skills/` distribution), `config_models_show` |
+| **Git** | `git_view_commits`, `git_branch_info`, `git_check_commits`, `git_lint_commits`, `git_twiddle_commits`, `git_amend_commits`, `git_create_pr` |
+| **AI / Config / Jev** | `ai_chat`, `claude_skills_*`, `config_models_show`, `jev_route`, `jev_verify_decision` |
+| **Snowflake / Browser / Transcripts / Log** | `snowflake_*` (Unix), `browser_bridge_request`, `transcript_youtube_*`, `log_search` |
 
-Resources exposed via URI templates:
+(Jira, Confluence, and Atlassian MCP tools and resources moved to `jiraiya-mcp`
+in [jiraiya](https://github.com/rust-works/jiraiya); Datadog tools were removed
+in favour of [pup](https://github.com/DataDog/pup) and
+[Datadog's MCP server](https://www.datadoghq.com/product/ai/mcp-server/).)
 
-| URI template                    | Returns                          |
-|---------------------------------|----------------------------------|
-| `git://repo/commits/{range}`    | YAML commit analysis             |
-| `jira://issue/{key}`            | JIRA issue as JFM                |
-| `jira://issue/{key}.adf`        | JIRA issue body as ADF           |
-| `confluence://page/{id}`        | Confluence page as JFM           |
-| `confluence://page/{id}.adf`    | Confluence page body as ADF      |
-| `omni-dev://specs/{name}`       | Embedded reference specs (e.g. `jfm`) |
-
-See [docs/mcp.md](docs/mcp.md) for the full tool catalog, resource
-reference, cross-cutting parameters (`output_file`, `confirm`), and
-troubleshooting.
+See [docs/mcp.md](docs/mcp.md) for the full tool catalog and troubleshooting.
 
 #### Install
 
@@ -920,8 +833,6 @@ We welcome contributions! Please see our [Contributing Guidelines](CONTRIBUTING.
 - **[User Guide](docs/user-guide.md)** - Comprehensive usage guide with examples
 - **[Configuration Guide](docs/configuration.md)** - Set up contextual
   intelligence
-- **[Why JFM?](docs/why-jfm.md)** - Why omni-dev edits Atlassian content as
-  Markdown instead of raw ADF
 - **[API Documentation](https://docs.rs/omni-dev)** - Rust API reference
 - **[Troubleshooting](docs/troubleshooting.md)** - Common issues and
   solutions
@@ -941,11 +852,6 @@ We welcome contributions! Please see our [Contributing Guidelines](CONTRIBUTING.
     `CLAUDE_CODE_MODEL`, `ANTHROPIC_MODEL` for Claude-family backends;
     `OPENAI_MODEL`; `OLLAMA_MODEL`) or `~/.omni-dev/settings.json`
   - Supports standard identifiers and Bedrock-style formats
-- **Atlassian Credentials** (for JIRA/Confluence features): Instance URL, email, and
-  [API token](https://id.atlassian.com/manage-profile/security/api-tokens)
-  - Configure with: `omni-dev atlassian auth login`
-- **Datadog Credentials** (for Datadog features): API key, application key, and site
-  - Configure with: `omni-dev datadog auth login`
 - **Git**: Any modern version
 
 ### AI backend selection

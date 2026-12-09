@@ -69,6 +69,7 @@ pub(super) fn launch(socket: &Path, services: &ServiceSelection) -> Result<()> {
 /// it does not restart the daemon at login (#1174).
 #[cfg(not(target_os = "macos"))]
 fn spawn_detached(socket: &Path, services: &ServiceSelection) -> Result<()> {
+    services.ensure_launchable()?;
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
 
@@ -215,5 +216,16 @@ mod tests {
             elapsed >= budget && elapsed < Duration::from_secs(2),
             "poll should end near the {budget:?} budget, took {elapsed:?}"
         );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn spawn_detached_rejects_empty_service_selection() {
+        let err = spawn_detached(
+            Path::new("/nonexistent/daemon.sock"),
+            &ServiceSelection::None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("airmate"), "{err}");
     }
 }

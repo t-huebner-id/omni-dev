@@ -82,7 +82,8 @@ pub const SECRET_ENV_VARS: &[&str] = &[
     "SNOWFLAKE_PRIVATE_KEY",
     // Browser bridge
     "OMNI_BRIDGE_TOKEN",
-    // Anthropic gateway (#2226): the upstream key and the inbound token
+    // Anthropic gateway (removed in #2302 in favour of airmate; retained here
+    // so existing env vars stay redacted and scrubbed from child processes)
     "OMNI_DEV_GATEWAY_API_KEY",
     "OMNI_DEV_GATEWAY_TOKEN",
 ];
@@ -1502,16 +1503,18 @@ mod tests {
         assert_eq!(resolved.unwrap().expose_secret(), "v");
     }
 
-    /// Self-check: the guards see the real read sites (so an empty scan
-    /// can't pass vacuously).
+    /// Self-check: the guards see the real read sites outside this module (so
+    /// an empty scan — or one matching only [`SECRET_ENV_VARS`] — can't pass
+    /// vacuously).
     #[test]
     fn guards_scan_the_real_read_sites() {
         let sources = production_sources();
         let all: Vec<String> = sources
             .iter()
+            .filter(|s| s.rel != "utils/secret_env.rs")
             .flat_map(|s| env_like_literals(&s.code))
             .collect();
-        for name in ["DATADOG_API_KEY", "OMNI_BRIDGE_TOKEN", "CLAUDE_API_KEY"] {
+        for name in ["TYPESAFE_API_KEY", "OMNI_BRIDGE_TOKEN", "CLAUDE_API_KEY"] {
             assert!(all.iter().any(|n| n == name), "{name} not found");
         }
     }

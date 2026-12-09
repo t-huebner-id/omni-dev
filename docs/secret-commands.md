@@ -12,13 +12,20 @@ Every secret omni-dev reads from the environment or from the `env` map in
 Set **one** of them. Two in the same place (both exported, or both in the same
 settings.json map) is an error naming them. Across places the usual precedence
 applies: the process environment beats settings.json, so an exported
-`DATADOG_API_KEY_COMMAND` overrides a `DATADOG_API_KEY` in settings.json.
+`ANTHROPIC_API_KEY_COMMAND` overrides an `ANTHROPIC_API_KEY` in settings.json.
 
 `_COMMAND` fetches the secret **on demand** from a store that does not keep it as
 plaintext on disk. The secrets covered are the ones listed under each service's
-own page (AI backends, Jev, Atlassian, Datadog, Snowflake, the browser bridge). The
-Gmail and Drive secrets moved to [gwi](https://github.com/rust-works/gwi)
-([ADR-0095](adrs/adr-0095.md)), which documents its own `_COMMAND` support.
+own page (AI backends, Jev, Snowflake, and the browser bridge). The Gmail and
+Drive secrets moved to [gwi](https://github.com/rust-works/gwi)
+([ADR-0095](adrs/adr-0095.md)), Atlassian secrets moved to
+[jiraiya](https://github.com/rust-works/jiraiya) (`omni-dev atlassian migrate
+secrets` copies `_FILE` and `_COMMAND` entries verbatim without resolving them),
+Datadog functionality was removed in favour of
+[pup](https://github.com/DataDog/pup), and the Anthropic gateway was removed in
+favour of [airmate](https://github.com/rust-works/airmate) (though
+`OMNI_DEV_GATEWAY_API_KEY` and `OMNI_DEV_GATEWAY_TOKEN` stay registered in
+`SECRET_ENV_VARS` for redaction and child-environment scrubbing).
 
 ## What it protects, and what it does not
 
@@ -40,7 +47,7 @@ Prompting per use:
 
 ```sh
 # 1Password CLI with the desktop app's biometric approval.
-DATADOG_API_KEY_COMMAND='/opt/homebrew/bin/op read op://Private/datadog/api-key'
+ANTHROPIC_API_KEY_COMMAND='/opt/homebrew/bin/op read op://Private/anthropic/api-key'
 ```
 
 How long one approval lasts is 1Password's setting (per command or per terminal
@@ -49,8 +56,8 @@ session), not omni-dev's; check it before relying on it for the threat above.
 ```sh
 # macOS keychain item with an empty trusted-application list (`-T ""`), so
 # macOS asks before any program, `security` included, reads it.
-security add-generic-password -s omni-dev-atlassian -a "$USER" -w -T ""
-ATLASSIAN_API_TOKEN_COMMAND='/usr/bin/security find-generic-password -s omni-dev-atlassian -w'
+security add-generic-password -s omni-dev-anthropic -a "$USER" -w -T ""
+ANTHROPIC_API_KEY_COMMAND='/usr/bin/security find-generic-password -s omni-dev-anthropic -w'
 ```
 
 The keychain prompt behaviour is macOS's and has not been verified here on every
@@ -64,8 +71,8 @@ prompt):
 # The same `find-generic-password` command over an item created without
 # `-T ""` reads without a prompt, because the item trusts `security` itself.
 # Linux Secret Service, `pass`.
-DATADOG_APP_KEY_COMMAND='/usr/bin/secret-tool lookup service omni-dev key datadog-app'
-DATADOG_APP_KEY_COMMAND='/usr/bin/pass show omni-dev/datadog-app'
+SNOWFLAKE_TOKEN_COMMAND='/usr/bin/secret-tool lookup service omni-dev key snowflake-token'
+SNOWFLAKE_TOKEN_COMMAND='/usr/bin/pass show omni-dev/snowflake-token'
 ```
 
 ## How the command is run
@@ -100,13 +107,13 @@ DATADOG_APP_KEY_COMMAND='/usr/bin/pass show omni-dev/datadog-app'
   share a single run. `OMNI_DEV_SECRET_COMMAND_TTL_SECS=0` turns the cache off
   (and prompts on every resolution); a rotated secret is picked up within the TTL.
   A failure is never cached.
-- **`auth status`** reports a secret as configured when `NAME_COMMAND` is set,
-  without running it.
+- **Presence checks** (`secret_var_is_set`) report a secret as configured when
+  `NAME_COMMAND` is set, without running it.
 
 ## In settings.json
 
 ```json
-{ "env": { "DATADOG_API_KEY_COMMAND": "/opt/homebrew/bin/op read op://Private/datadog/api-key" } }
+{ "env": { "ANTHROPIC_API_KEY_COMMAND": "/opt/homebrew/bin/op read op://Private/anthropic/api-key" } }
 ```
 
 The daemon does not inherit your shell, so this is where its secrets belong.
@@ -114,23 +121,15 @@ The daemon does not inherit your shell, so this is where its secrets belong.
 cannot supply a command. It does mean a command in that file runs whenever a
 command needs the secret; keep the file `0600`, as omni-dev writes it.
 
-## Logging in
+## Writing settings.json programmatically
 
-`auth login` writes the new credential to settings.json as plaintext, which
-would replace your store. So when the map it would write to holds a
-`NAME_COMMAND` for a secret it would write, it **refuses**, before opening a
-browser or writing anything, and tells you which one. A `NAME_COMMAND` exported
-in your environment is refused too, because it would shadow the saved value.
-A login that skips command-fetched secrets is a possible follow-up. Store the new value in
-your store (or remove the `_COMMAND` line) and run the command again. `auth
-logout` removes the `NAME`, `NAME_FILE` and `NAME_COMMAND` entries.
+`Settings::upsert_env_vars_in` refuses to overwrite a `NAME_COMMAND` entry
+(or write a plaintext value while `NAME_COMMAND` is exported in your
+environment), so a helper cannot silently replace a secret manager with
+plaintext. `Settings::remove_env_vars_in` removes `NAME`, `NAME_FILE`, and
+`NAME_COMMAND` together.
 
 ## Not covered yet
 
 Reading the OS keychain directly, without a command, is not built; see
 [ADR-0090](adrs/adr-0090.md).
-
-Atlassian Server/Data Center PATs use `ATLASSIAN_PAT_COMMAND` (or
-`ATLASSIAN_PAT_FILE`) instead of `ATLASSIAN_API_TOKEN_COMMAND`. Configure only one
-authentication mode. `atlassian_auth_status` counts these sources without running
-them. See [PAT authentication](user-guide.md#serverdata-center-personal-access-tokens).

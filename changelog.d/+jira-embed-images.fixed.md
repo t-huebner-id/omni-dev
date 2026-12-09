@@ -1,1 +1,0 @@
-- **Media nodes with an empty collection round-trip as `collection=""`**: ADF → JFM wrote an empty media `collection` as the bare `collection=`; it is now `collection=""`, which reads back unchanged. The bare form still parses.

@@ -1178,24 +1178,16 @@ Complete example configurations for different project types:
 - 📝 [Examples](examples.md) - Real-world examples  
 - 💬 [GitHub Discussions](https://github.com/rust-works/omni-dev/discussions) - Community support
 
-## Atlassian authentication
+## Atlassian authentication (moved to jiraiya)
 
-Cloud credentials use `ATLASSIAN_INSTANCE_URL`, `ATLASSIAN_EMAIL`, and
-`ATLASSIAN_API_TOKEN` (Basic). Self-hosted Jira/Confluence PAT credentials use
-`ATLASSIAN_INSTANCE_URL` and `ATLASSIAN_PAT` (Bearer), without email.
-Configure one token mode only. Both token keys accept `_FILE` and `_COMMAND`.
-Process sources override the selected settings profile; a selected profile does
-not inherit the base `env`.
-
-Instance URLs from `atlassian auth login`, `ATLASSIAN_INSTANCE_URL`,
-`--instance`, and `OMNI_DEV_ATLASSIAN_INSTANCE` are validated before any
-credentials are sent: plain `http://` is refused (never allowed for Atlassian
-Cloud; Server/Data Center on a trusted private network requires
-`OMNI_DEV_ATLASSIAN_ALLOW_INSECURE_HTTP=1`, while loopback addresses need no
-opt-in), as are missing schemes, embedded userinfo, query strings, fragments,
-and browser paths on Cloud hosts. See [Atlassian PAT setup and compatibility](user-guide.md#serverdata-center-personal-access-tokens)
-and [Instance URL validation](user-guide.md#instance-url-validation)
-for login, verification, mode switching, context-path examples and limitations.
+Jira and Confluence functionality moved to
+[rust-works/jiraiya](https://github.com/rust-works/jiraiya). Existing
+`ATLASSIAN_*` entries in `~/.omni-dev/settings.json` are left untouched so you
+can copy them across with `omni-dev atlassian migrate secrets` (see
+[Migrating to jiraiya](user-guide.md#migrating-to-jiraiya) and jiraiya's
+[migrating from omni-dev guide](https://github.com/rust-works/jiraiya/blob/main/docs/migrating-from-omni-dev.md)).
+`ATLASSIAN_API_TOKEN` and `ATLASSIAN_PAT` stay registered as secret variables
+for redaction and child-environment scrubbing.
 
 ## Daemon and MCP tracing settings
 
@@ -1220,6 +1212,12 @@ The daemon reads this file at startup, including launchd/socket-activated and
 systemd launches that do not inherit a shell's environment. Restart the daemon
 after changing it (`omni-dev daemon restart`). Other CLI commands retain
 `RUST_LOG` → `warn` and do not use `daemon.log_level`.
+
+`daemon.log_max_size` caps the `daemon.log` file the launchd and detached-spawn
+daemon writes to (a byte count or a string such as `"64mb"`; default 64 MiB,
+`0` for no cap). Past it, the daemon keeps the log's tail in `daemon.log.1` and
+truncates the file; see [Logs](browser-bridge.md#logs). An unparseable value warns
+and uses the default.
 
 `mcp.log_level` configures the separate MCP server (valid `RUST_LOG` takes
 precedence there too); it does not control the daemon or hook subprocesses.

@@ -14,18 +14,20 @@ Complete documentation for omni-dev - the intelligent Git commit message toolkit
 - **[Local Overrides](local-overrides.md)** - Personal configuration customization
 - **[Configuration Best Practices](configuration-best-practices.md)** - Writing effective scopes and guidelines
 - **[AI Backends](ai-backends.md)** - Claude API, Claude CLI, OpenAI, Ollama, and Bedrock setup
-- **[Anthropic Gateway](anthropic-gateway.md)** - `omni-dev ai gateway serve/env/fields`: serve the Anthropic Messages API to Claude Code and the Anthropic SDKs from an OpenAI-protocol model (OpenAI, Ollama, LM Studio, vLLM, OpenRouter, Fireworks); field policy, reasoning, daemon service
 - **[Jev (TypeSafe System One)](jev.md)** - `omni-dev ai jev choice/score/noul/ask`: typed probabilistic judgments (pick-one, rate-on-a-scale, yes/no probability) instead of generated text; credentials, `--jev-model`, ordering caveats
 - **[Examples](examples.md)** - Real-world usage examples across different project types
 
-### Atlassian Integration
+### Atlassian Integration (moved to jiraiya)
 
-- **[User Guide - Atlassian](user-guide.md#atlassian---jira-and-confluence-integration)** - JIRA and Confluence commands
-- **[JFM Specification](specs/jfm.md)** - JIRA-Flavored Markdown format and ADF conversion
+- **[User Guide - Atlassian (moved to jiraiya)](user-guide.md#atlassian-moved-to-jiraiya)** - Jira, Confluence, JFM, and ADF functionality moved to [rust-works/jiraiya](https://github.com/rust-works/jiraiya); `omni-dev atlassian migrate secrets` copies your connection settings across
 
-### Datadog Integration
+### Datadog Integration (removed — use `pup`)
 
-- **[Datadog Guide](datadog.md)** - Authentication, metrics, monitors, dashboards, logs, events, SLOs, downtimes, hosts; CLI and MCP forms
+- **[User Guide - Datadog (removed — use `pup`)](user-guide.md#datadog-removed--use-pup)** - Datadog CLI and MCP functionality was removed in favour of [DataDog/pup](https://github.com/DataDog/pup) and [Datadog's MCP server](https://www.datadoghq.com/product/ai/mcp-server/)
+
+### Anthropic Gateway (removed — use `airmate`)
+
+- **[rust-works/airmate](https://github.com/rust-works/airmate)** - The Anthropic Messages gateway (`omni-dev ai gateway` and the daemon's `anthropic-gateway` service, [ADR-0098](adrs/adr-0098.md)) was removed in favour of `airmate` (`cargo install --git https://github.com/rust-works/airmate airmate`)
 
 ### Gmail and Drive (moved to gwi)
 
@@ -149,8 +151,8 @@ Each file in [`plan/`](plan/) carries a `**Status:**` header (`Built`, `In Progr
 | **Automatic Batching** | [User Guide - Batching](user-guide.md#automatic-batching) | [Troubleshooting - Performance](troubleshooting.md#performance-issues) |
 | **Workflow Integration** | [User Guide - Workflows](user-guide.md#workflows) | [Examples - Enterprise](examples.md#enterprise-monorepo) |
 | **Configuration Quality** | [Best Practices](configuration-best-practices.md) | [Config Internals](plan/config-internals.md) |
-| **Atlassian Integration** | [User Guide - Atlassian](user-guide.md#atlassian---jira-and-confluence-integration) | [JFM Spec](specs/jfm.md) |
-| **Datadog Integration** | [Datadog Guide](datadog.md) | [User Guide - Datadog](user-guide.md#datadog-integration) · [README - Datadog](../README.md#-datadog-integration-read-only) |
+| **Atlassian (jiraiya)** | [User Guide - Atlassian (moved to jiraiya)](user-guide.md#atlassian-moved-to-jiraiya) | [rust-works/jiraiya](https://github.com/rust-works/jiraiya) · [Migrating from omni-dev](https://github.com/rust-works/jiraiya/blob/main/docs/migrating-from-omni-dev.md) |
+| **Datadog (removed — use `pup`)** | [User Guide - Datadog](user-guide.md#datadog-removed--use-pup) | [DataDog/pup](https://github.com/DataDog/pup) · [Datadog MCP server](https://www.datadoghq.com/product/ai/mcp-server/) |
 | **Gmail and Drive (gwi)** | [ADR-0095](adrs/adr-0095.md) | [gwi extraction plan](plan/gwi-extraction.md) · [User Guide - Gmail and Drive](user-guide.md#gmail-and-drive-moved-to-gwi) · [README - Gmail and Drive](../README.md#-gmail-and--drive-moved-to-gwi) |
 | **MCP Server** | [MCP Reference](mcp.md) | [README - MCP Server](../README.md#-mcp-server) |
 | **Worktrees View** | [Worktrees Service](worktrees-service.md) | [ADR-0040](adrs/adr-0040.md) · [README - Worktrees](../README.md#️-worktrees) |
